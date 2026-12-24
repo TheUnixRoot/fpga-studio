@@ -40,7 +40,7 @@ const STEP_BUDGET: Duration = Duration::from_millis(1500);
 pub const MAX_BURST: u64 = 50_000;
 /// Tiempo máximo de simulación de una evaluación. Si se agota no hay nota: dependería de la carga del servidor.
 const GRADE_BUDGET: Duration = Duration::from_secs(40);
-/// Lo mismo si hay otras evaluaciones esperando hueco.
+/// A partir de aquí, una evaluación deja su hueco si otra lo espera.
 const SHARED_GRADE_BUDGET: Duration = Duration::from_secs(12);
 /// Con otras simulaciones en cola el turno se acorta para que todas las placas avancen, hasta este mínimo.
 const MIN_STEP_BUDGET: Duration = Duration::from_millis(50);
@@ -440,8 +440,10 @@ async fn grade(State(st): State<Shared>, Input(mut req, memory): Input<GradeReq,
         let mut expired = false;
         let mut keep_going = || {
             let spent = simulating.get_or_insert_with(Instant::now).elapsed();
-            let budget = if st2.grade.has_queue() { SHARED_GRADE_BUDGET } else { GRADE_BUDGET };
-            expired |= spent >= budget || abandoned.load(Ordering::Relaxed);
+            expired = expired
+                || spent >= GRADE_BUDGET
+                || abandoned.load(Ordering::Relaxed)
+                || (spent >= SHARED_GRADE_BUDGET && st2.grade.give_way());
             !expired
         };
         let report = grader::grade(&request, &suite, &mut keep_going)?;

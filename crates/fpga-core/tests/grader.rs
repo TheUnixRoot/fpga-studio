@@ -213,3 +213,22 @@ fn malformed_suites_are_explained() {
         assert!(e.contains(expected), "{e:?} debería contener {expected:?}");
     }
 }
+
+/// Una CPU con los interruptores sincronizados es correcta y aprueba; una que ignora el reset, no.
+#[test]
+fn rv32i_suite_accepts_synchronised_switches() {
+    let good = example("10_mini_rv32i").expect("ejemplo").verilog;
+    let suite = preset("rv32i").expect("suite").json;
+    let sync = good.replacen("{16'b0, sw}", "{16'b0, sw_s}", 1).replacen(
+        ");",
+        "); reg [15:0] sw_m, sw_s; always @(posedge clk) begin sw_m <= sw; sw_s <= sw_m; end",
+        1,
+    );
+    assert!(sync.contains("sw_s <= sw_m") && sync.contains("{16'b0, sw_s}"));
+    let r = run(&sync, suite);
+    assert!(r.approved && r.failed == 0, "{r:#?}");
+    let stuck = good.replace("if (rst)", "if (1'b0)");
+    assert_ne!(stuck, good);
+    let r = run(&stuck, suite);
+    assert!(!r.approved && r.failed == 1, "{r:#?}");
+}

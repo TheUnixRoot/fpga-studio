@@ -91,5 +91,5 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 28. **Reintentos de `compile_with`**: sin DSP si con ellos aparece un `COMB_LOOP` (`DSP_LOOP`) y sin acarreo si solo sobran
     LUT4 (`CARRY_OFF`). Si el reintento falla por otra causa, ese es el error que se muestra. Al desbordar, `suggested_device`
     prueba lo mismo que haría `compile_with` en cada chip, y solo resintetiza si puede cambiar el resultado.
-29. **Evaluaciones en el servidor**: grupo de trabajo propio; si se agotan los 40 s (12 si otras esperan hueco) o el cliente se va, 503 y nunca una
+29. **Evaluaciones en el servidor**: grupo de trabajo propio; si se agotan los 40 s (o 12 y otra espera su hueco: ceden solo tantas como esperan) o el cliente se va, 503 y nunca una
     nota. Las peticiones no usan `#[serde(flatten)]`: guardaría en memoria todos los campos desconocidos.

@@ -43,6 +43,13 @@ pub fn active_low_resets(ports: &[TopPort]) -> impl Iterator<Item = usize> + '_ 
     ports.iter().enumerate().filter(move |(_, p)| matches(p)).map(|(i, _)| i)
 }
 
+/// `clk_en`, `clken`, `clk_div_sel`...: gobiernan un reloj, pero no lo son.
+fn is_clock_control(name: &str) -> bool {
+    let rest = ["clock", "clk", "reloj"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or("");
+    let last = rest.rsplit('_').next().unwrap_or("");
+    matches!(last, "en" | "ena" | "enable" | "ce" | "sel" | "select" | "gate" | "stop" | "hab" | "habilita")
+}
+
 fn guess_role(port: &TopPort) -> Role {
     let lower = port.name.to_lowercase();
     let mut n = lower.as_str();
@@ -54,7 +61,9 @@ fn guess_role(port: &TopPort) -> Role {
     let single = port.nets.len() == 1;
     match port.dir {
         PortDir::Input => {
-            if single && (starts(&["clk", "clock", "reloj"]) || n.ends_with("clk") || n.ends_with("clock")) {
+            if single && is_clock_control(n) {
+                Role::Other
+            } else if single && (starts(&["clk", "clock", "reloj"]) || n.ends_with("clk") || n.ends_with("clock")) {
                 Role::Clock
             } else if active_low_resets(std::slice::from_ref(port)).next().is_some() {
                 // No va al botón RST: suelto vale 0 y el diseño no arrancaría nunca.
@@ -119,18 +128,20 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
     auto_pcf_with(ports, &[])
 }
 
-/// Función de cada puerto. Si se sabe qué bits `(puerto, bit)` usa el diseño como reloj, `CLK` es para el primero que
-/// además se llame así o, a falta de él, para el primero con un nombre neutro; un `clk_en` no se lo quita.
+/// Función de cada puerto. Si se sabe qué bits `(puerto, bit)` usa el diseño como reloj, `CLK` es para el primero de los
+/// que se llaman así, con preferencia por los que están en `clocks`; a falta de ellos, para el primero de `clocks` con un
+/// nombre neutro. Un `clk` que no está en `clocks` puede llegar a los biestables por una compuerta: no pierde su sitio.
 fn port_roles(ports: &[TopPort], clocks: &[(usize, usize)]) -> Vec<Role> {
     let mut roles: Vec<Role> = ports.iter().map(guess_role).collect();
-    let is_clock = |i: &usize| ports[*i].nets.len() == 1 && clocks.contains(&(*i, 0));
-    let candidates = (0..ports.len()).filter(is_clock).filter(|&i| matches!(roles[i], Role::Clock | Role::Other));
-    if let Some(main) = candidates.min_by_key(|&i| roles[i] != Role::Clock) {
-        for (i, role) in roles.iter_mut().enumerate().filter(|(_, r)| **r == Role::Clock) {
-            if !is_clock(&i) {
-                *role = Role::Other;
-            }
-        }
+    let is_clock = |i: usize| ports[i].nets.len() == 1 && clocks.contains(&(i, 0));
+    let rank = |&i: &usize| match (roles[i], is_clock(i)) {
+        (Role::Clock, true) => Some(0),
+        (Role::Clock, false) => Some(1),
+        (Role::Other, true) => Some(2),
+        _ => None,
+    };
+    if let Some(main) = (0..ports.len()).filter(|i| rank(i).is_some()).min_by_key(rank) {
+        roles.iter_mut().filter(|r| **r == Role::Clock).for_each(|r| *r = Role::Other);
         roles[main] = Role::Clock;
     }
     roles

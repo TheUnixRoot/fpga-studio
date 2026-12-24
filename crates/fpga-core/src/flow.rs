@@ -377,7 +377,7 @@ fn smallest_fit(
             return false;
         }
         let mut luts = netlist.luts.len();
-        if more_dsp {
+        if more_dsp || luts <= AREA_RESCUE * d.lut4 {
             match extra_luts(req, options, d) {
                 Some(0) => return true,
                 Some(n) => luts = n,
@@ -391,7 +391,13 @@ fn smallest_fit(
 
 /// LUT4 del diseño sintetizado para `d`, o 0 si cabe; `None` si no puede caber por otro recurso.
 fn extra_luts(req: &CompileRequest<'_>, options: &FlowOptions, d: &Device) -> Option<usize> {
-    let front = front_end_with(req.source, req.kind, req.top, &options.synth(d)).ok()?;
+    let front = match front_end_with(req.source, req.kind, req.top, &options.synth(d)) {
+        Ok(front) => front,
+        Err(e) if options.use_dsp && d.dsp > 0 && e.iter().any(|d| d.code == "COMB_LOOP") => {
+            return extra_luts(req, &FlowOptions { use_dsp: false, ..*options }, d);
+        }
+        Err(_) => return None,
+    };
     let mut luts = 0;
     for goal in [Goal::Speed, Goal::Area] {
         let netlist = front.lowered.map(goal).ok()?.netlist;

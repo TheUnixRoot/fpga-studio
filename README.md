@@ -356,8 +356,8 @@ El **Modo Turbo Display** ejecuta una ráfaga de ciclos por fotograma (4096 pint
 misma. Los bytes enviados esperan en una cola a que avance el reloj.
 
 Sin `.pcf`, los pines se asignan por el nombre de los puertos y se indica con una nota. `CLK` va al
-puerto que el diseño use como reloj; si hay varios, tiene preferencia el que además se llame así. Un segundo reloj acaba
-en un interruptor, con un aviso.
+puerto que se llame como un reloj (`clk`, `clock`…) o, si no hay ninguno, al que el diseño use como tal. Un segundo reloj
+acaba en un interruptor, con un aviso.
 
 ## Evaluador de prácticas
 

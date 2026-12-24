@@ -147,14 +147,18 @@
       "steps": [
         {
           "bram_program": [
+            "nop",
+            "nop",
+            "nop",
+            "nop",
             "lw   t0, 0xF0(zero)",
             "sw   t0, 0xFC(zero)",
             "fin: j fin"
           ],
-          "isa": "rv32i", "sw": 7, "cycles": 10, "expect_led": 7
+          "isa": "rv32i", "sw": 7, "cycles": 16, "expect_led": 7
         },
-        { "sw": 9, "cycles": 10, "expect_led": 7 },
-        { "reset": true, "cycles": 10, "expect_led": 9 }
+        { "sw": 9, "cycles": 16, "expect_led": 7 },
+        { "reset": true, "cycles": 16, "expect_led": 9 }
       ]
     },
     {

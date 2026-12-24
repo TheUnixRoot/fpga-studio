@@ -301,6 +301,30 @@ fn the_suggestion_tries_what_the_other_chip_would_do() {
     }
 }
 
+/// Diseños en los que lo que decide es el mapeo por área, o repetir la síntesis sin DSP.
+#[test]
+fn the_suggestion_tries_area_and_dsp_loops() {
+    let adders = "module t(input clk,input d,output led); reg [31:0] s; always @(posedge clk) s<={s[30:0],d};
+        wire [10:0] w; genvar i; generate for(i=0;i<11;i=i+1) begin:g
+        wire [15:0] a = s[15:0] ^ (s[31:16]>>(i%15)) ^ i; reg [15:0] r; always @(posedge clk) r <= r + ((a[3:0]==i%16) ? (a<<s[i%28 +:4]) : (r ^ a)); assign w[i]=^r;
+        end endgenerate assign led=^w; endmodule";
+    let alus = "module t(input clk,input d,output led); reg [63:0] s; always @(posedge clk) s<={s[62:0],d};
+        wire [11:0] w; genvar i; generate for(i=0;i<12;i=i+1) begin:g
+        wire [7:0] a = s[i%50 +:8]; wire [7:0] b=s[(i*7+3)%50 +:8]; reg [7:0] y; always @* case(s[(i*5+11)%60 +:3]) 0:y=a+b;1:y=a-b;2:y=a&b;3:y=a|b;4:y=a^b;5:y=a<<b[2:0];6:y=a>>b[2:0];default:y={7'd0,a<b}; endcase
+        reg [7:0] r; always @(posedge clk) r<=y; assign w[i]=^r; end endgenerate assign led=^w; endmodule";
+    let looped = comparisons(40).replace(
+        "assign led = ^w;",
+        "wire [15:0] p; assign p = {p[3:0], s[3:0]} * {4'd3, s[7:4]}; assign led = ^w ^ ^p[7:0];",
+    );
+    for (src, use_carry_chains) in [(adders, true), (alus, false), (&looped, true)] {
+        let o = FlowOptions { use_carry_chains, ..FlowOptions::default() };
+        let e = flow_pcf(src, "tiny256", "", o).expect_err("no cabe");
+        assert_eq!(codes(&e), ["RESOURCE_OVERFLOW"]);
+        assert_eq!(e.suggested_device.map(|d| d.id), Some("edu1k"), "{src}");
+        assert!(flow_pcf(src, "edu1k", "", o).is_ok(), "{src}");
+    }
+}
+
 #[test]
 fn enables_and_buttons_are_not_the_board_clock() {
     let gated = |clk: &str| {
@@ -313,6 +337,15 @@ fn enables_and_buttons_are_not_the_board_clock() {
         let (_, c) = count(&gated(clk), "", 1);
         assert!(c.pcf.contains(&format!("set_io {clk} CLK")) && c.pcf.contains("set_io clk_en SW[0]"), "{}", c.pcf);
         assert_eq!((has(&c, "CLOCK_PIN"), has(&c, "CLOCK_AUTO")), (false, clk == "osc"));
+    }
+    // Un `clk` que pasa por una compuerta sigue siendo el reloj de la placa aunque haya otro directo.
+    for g in ["clk & en", "en ? clk : strobe"] {
+        let src = format!(
+            "module t(input strobe, input clk, input en, output reg [7:0] led, output reg [7:0] v); wire g = {g};
+             always @(posedge g) led <= led + 1; always @(posedge strobe) v <= v + 1; endmodule"
+        );
+        let (_, c) = count(&src, "", 1);
+        assert!(c.pcf.contains("set_io clk CLK") && has(&c, "CLOCK_PIN"), "{}", c.pcf);
     }
     let button = "module t(input pulsador, output reg [7:0] led); always @(posedge pulsador) led <= led + 1; endmodule";
     let (led, c) = count(button, "", 9);
