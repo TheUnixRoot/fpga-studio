@@ -56,6 +56,9 @@ impl fmt::Display for UartError {
             UartError::NotConnected => {
                 write!(f, "el diseño no escucha el puerto serie: ninguna entrada está conectada a UART_RX")
             }
+            UartError::QueueFull { bytes, .. } if *bytes > MAX_QUEUE => {
+                write!(f, "se quieren enviar {bytes} bytes de una vez y el máximo es {MAX_QUEUE}: divide el envío")
+            }
             UartError::QueueFull { bytes, free } => write!(
                 f,
                 "la cola del puerto serie está llena: se quieren enviar {bytes} bytes y solo caben {free} (máximo \
@@ -179,6 +182,11 @@ impl Uart {
     /// Caracteres descartados porque su bit de parada valía 0: casi siempre, velocidades distintas.
     pub fn framing_errors(&self) -> u64 {
         self.framing_errors
+    }
+
+    /// `UART_TX` está a 1 y sin ningún carácter a medias.
+    pub fn is_idle(&self) -> bool {
+        self.receiver == Receiver::Idle
     }
 
     /// Bytes recibidos a partir del número `from` (0 = el primero desde la configuración), precedidos del número

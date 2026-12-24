@@ -17,6 +17,7 @@
 //! ```
 //!
 //! Dentro de un paso todo ocurre en el mismo orden: programa, reset, mandos, texto serie, ciclos y comprobaciones.
+//! `"expect_uart_tx_contains": ""` exige que no se haya transmitido nada y que la línea esté en reposo.
 //! Las claves de un paso escritas directamente en la prueba forman un último paso.
 
 use crate::board::vga::{VGA_HEIGHT, VGA_WIDTH};
@@ -27,6 +28,7 @@ use crate::flow::{self, CompileRequest, Compiled, FlowError, FlowOptions, Source
 use crate::sim::SimError;
 use crate::softcore_asm::{self, Isa};
 use crate::workbench::Workbench;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -38,6 +40,8 @@ pub const MAX_TESTS: usize = 200;
 pub const MAX_STEPS: usize = 5_000;
 /// Ciclos de todas las pruebas juntas.
 pub const MAX_CYCLES: u64 = 2_000_000;
+/// Comprobaciones de todas las pruebas juntas.
+pub const MAX_CHECKS: usize = 20_000;
 const MAX_POINTS: u64 = 1_000;
 /// Ciclos con el botón de reset pulsado si no se indica otra cosa.
 const RESET_CYCLES: u64 = 2;
@@ -199,13 +203,69 @@ fn integer(v: &Value) -> Option<u64> {
     }
 }
 
+/// JSON que rechaza los campos repetidos: `Value` se queda con el último sin avisar.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("un valor JSON")
+            }
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(Strict(v)) = seq.next_element()? {
+                    out.push(v);
+                }
+                Ok(Value::Array(out))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+                let mut out = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if out.contains_key(&key) {
+                        let key: String = key.chars().take(40).collect();
+                        return Err(de::Error::custom(format_args!("campo repetido '{key}'")));
+                    }
+                    let Strict(v) = map.next_value()?;
+                    out.insert(key, v);
+                }
+                Ok(Value::Object(out))
+            }
+        }
+        d.deserialize_any(Any).map(Strict)
+    }
+}
+
 impl Suite {
     pub fn parse(text: &str) -> Parsed<Suite> {
         if text.len() > MAX_SUITE_BYTES {
             return Err(format!("La suite supera el máximo de {} KB", MAX_SUITE_BYTES >> 10));
         }
         let text = text.trim_start_matches('\u{feff}');
-        let v: Value = serde_json::from_str(text).map_err(|e| {
+        if text.trim().is_empty() {
+            return Err("JSON no válido en la línea 1: la suite está vacía".into());
+        }
+        let Strict(v) = serde_json::from_str(text).map_err(|e| {
             format!(
                 "JSON no válido en la línea {}, columna {}: {}",
                 e.line(),
@@ -216,7 +276,7 @@ impl Suite {
         Self::from_value(&v)
     }
 
-    pub fn from_value(v: &Value) -> Parsed<Suite> {
+    fn from_value(v: &Value) -> Parsed<Suite> {
         let mut f = Fields::new("suite", v)?;
         let device = match f.text("device", 100)? {
             None => None,
@@ -262,6 +322,10 @@ impl Suite {
         let steps: usize = suite.tests.iter().map(|t| t.steps.len()).sum();
         if steps > MAX_STEPS {
             return Err(format!("La suite tiene {steps} pasos y el máximo es {MAX_STEPS}"));
+        }
+        let checks: usize = suite.tests.iter().flat_map(|t| &t.steps).map(|s| s.expect.len()).sum();
+        if checks > MAX_CHECKS {
+            return Err(format!("La suite tiene {checks} comprobaciones y el máximo es {MAX_CHECKS}"));
         }
         let cycles = suite.tests.iter().flat_map(|t| &t.steps).map(|s| s.cycles + s.reset).sum::<u64>();
         if cycles > MAX_CYCLES {
@@ -383,7 +447,8 @@ impl Program {
                 f.known.push("bram_program");
                 let lines: Option<Vec<&str>> = lines.iter().map(Value::as_str).collect();
                 match lines {
-                    Some(l) => Some(l.join("\n")),
+                    Some(l) if l.iter().map(|l| l.len() + 1).sum::<usize>() <= MAX => Some(l.join("\n")),
+                    Some(_) => return f.bad("bram_program", format_args!("un programa de {MAX} bytes como mucho")),
                     None => return f.bad("bram_program", "un texto o una lista de líneas"),
                 }
             }
@@ -491,7 +556,15 @@ pub fn grade(
     let device = req.device.or(suite.device).unwrap_or_else(default);
     let pcf = if req.pcf.trim().is_empty() { suite.pcf.as_deref().unwrap_or("") } else { req.pcf };
     let compile = CompileRequest { source: req.source, kind: req.kind, pcf, device, top: req.top };
-    let mut c = flow::compile_with(compile, req.options)?;
+    let mut c = flow::compile_with(compile, req.options).map_err(|mut e| {
+        // Los pines los pone la suite: una línea de su `.pcf` parecería una línea del diseño.
+        let own = !pcf.trim().is_empty() && req.pcf.trim().is_empty();
+        for d in e.diagnostics.iter_mut().filter(|d| own && d.code.starts_with("PCF_")) {
+            (d.line, d.col) = (None, None);
+            d.message = format!("Los pines que pide la suite no encajan con el diseño: {}", d.message);
+        }
+        e
+    })?;
     c.design = None;
     let constraints = check_constraints(suite, &c);
     let c = Arc::new(c);
@@ -588,7 +661,7 @@ fn stimulate(
         Ok(())
     };
     if step.reset > 0 {
-        bench.set_inputs(step.sw, step.btn, Some(true)).map_err(sim)?;
+        bench.set_inputs(None, None, Some(true)).map_err(sim)?;
         advance(bench, step.reset)?;
     }
     bench.set_inputs(step.sw, step.btn, Some(false)).map_err(sim)?;
@@ -642,13 +715,19 @@ impl Expect {
                 ("expect_seg", want, shown, ok)
             }
             Expect::UartContains(text) => {
-                let all = bench.uart().received_since(0).1;
-                let ok = text.is_empty() || all.windows(text.len()).any(|w| w == text.as_bytes());
+                let u = bench.uart();
+                let silent = u.received() == 0 && u.framing_errors() == 0;
+                let ok = match text.as_bytes() {
+                    [] => silent && u.is_idle(),
+                    text => u.received_since(0).1.windows(text.len()).any(|w| w == text),
+                };
                 let got = match pins.has_uart() {
                     false => "puerto serie sin usar".into(),
-                    true => quoted(&bench.uart().received_text()),
+                    true if text.is_empty() && silent && !ok => "línea sin reposo".into(),
+                    true => quoted(&u.received_text()),
                 };
-                ("expect_uart_tx_contains", quoted(text), got, ok)
+                let want = if text.is_empty() { "nada, y la línea en reposo".into() } else { quoted(text) };
+                ("expect_uart_tx_contains", want, got, ok)
             }
             Expect::Pixel { x, y, rgb } => {
                 let got = bench.vga().pixel(*x, *y).unwrap_or(0);

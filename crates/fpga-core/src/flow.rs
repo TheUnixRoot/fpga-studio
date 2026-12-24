@@ -2,12 +2,13 @@
 //!
 //! Lo comparten la CLI y el servidor para que ambos den exactamente los mismos resultados.
 
-use crate::board::{self, PinMap};
+use crate::board::{self, BoardPin, PinMap};
 use crate::design::Design;
-use crate::device::{Device, BELS_PER_CLB};
+use crate::device::{devices, Device, BELS_PER_CLB};
 use crate::error::{Diagnostic, Loc, Stage};
 use crate::netlist::Netlist;
 use crate::pnr::{self, PnrError, PnrResult, ResourceUsage};
+use crate::sim::netlist_clock_ports;
 use crate::softcore_asm::Isa;
 use crate::sta::{self, TimingReport};
 use crate::synth::{self, Lowered, SynthOptions, SynthOutput, SynthStats};
@@ -18,6 +19,8 @@ use std::sync::Arc;
 
 /// Exceso de LUT4 (en veces la capacidad) a partir del cual remapear por área no puede salvar el diseño.
 const AREA_RESCUE: usize = 2;
+/// Lo mismo para prescindir de las cadenas de acarreo: comparar con constantes gasta con ellas hasta el triple de LUT4.
+const CARRY_RESCUE: usize = 4;
 /// Longitudes de cadena de acarreo que se prueban si las normales no caben en el chip.
 const SHORTER_CHAINS: [usize; 3] = [16, 8, 4];
 
@@ -114,11 +117,13 @@ pub struct FlowError {
     pub diagnostics: Vec<Diagnostic>,
     /// Presente si el fallo es de capacidad: uso de todos los recursos del chip elegido.
     pub utilization: Option<Vec<ResourceUsage>>,
+    /// En ese caso, el chip más pequeño en el que sí cabe.
+    pub suggested_device: Option<&'static Device>,
 }
 
 impl FlowError {
     pub fn new(diagnostics: Vec<Diagnostic>) -> Self {
-        FlowError { diagnostics, utilization: None }
+        FlowError { diagnostics, utilization: None, suggested_device: None }
     }
 }
 
@@ -178,7 +183,19 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
     if let Err(m) = sta::check_target(options.target_freq_mhz) {
         return Err(FlowError::new(vec![Diagnostic::error(Stage::Sta, "TARGET_FREQ", m, Loc::default())]));
     }
-    let FrontEnd { design, mut lowered } = front_end_with(req.source, req.kind, req.top, &options.synth(req.device))?;
+    let front = front_end_with(req.source, req.kind, req.top, &options.synth(req.device));
+    let FrontEnd { design, mut lowered } = match front {
+        // En un bloque DSP todos los bits del producto dependen de todos los factores; en LUT4, solo de los que pesan
+        // menos. Un bucle que solo exista en el primer caso no es un error del diseño.
+        Err(errors) if options.use_dsp && req.device.dsp > 0 && errors.iter().any(|d| d.code == "COMB_LOOP") => {
+            let mut c = compile_with(req, FlowOptions { use_dsp: false, ..options }).map_err(|_| errors)?;
+            let msg =
+                "Un producto se realimenta con sus bits bajos: se ha compilado sin bloques DSP, que no lo admiten";
+            c.diagnostics.push(Diagnostic::info(Stage::Synth, "DSP_LOOP", msg, Loc::default()));
+            return Ok(c);
+        }
+        front => front?,
+    };
     let mut goal = Goal::Speed;
     let mut out = lowered.map(goal).map_err(|e| [lowered.diagnostics.clone(), e].concat())?;
     // Si solo sobran LUT4, y no tantas que sea inútil, se intenta un mapeo que sacrifica velocidad por área.
@@ -189,6 +206,14 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
             if small.netlist.luts.len() < out.netlist.luts.len() {
                 (out, goal) = (small, Goal::Area);
             }
+        }
+    }
+    let luts = out.netlist.luts.len();
+    if only_luts && options.use_carry_chains && (req.device.lut4 + 1..=CARRY_RESCUE * req.device.lut4).contains(&luts) {
+        if let Ok(mut c) = compile_with(req, FlowOptions { use_carry_chains: false, ..options }) {
+            let msg = "Con cadenas de acarreo el diseño no cabía en el chip: se ha compilado sin ellas";
+            c.diagnostics.push(Diagnostic::info(Stage::Synth, "CARRY_OFF", msg, Loc::default()));
+            return Ok(c);
         }
     }
     // Con el chip casi lleno las cadenas largas pueden no caber en sus columnas: se prueba a partirlas.
@@ -219,8 +244,11 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
     }
 
     let auto;
+    let mut stray = Vec::new();
     let pcf_text = if req.pcf.trim_start_matches('\u{feff}').trim().is_empty() {
-        auto = board::auto_pcf(&netlist.ports);
+        let clocks = netlist_clock_ports(&netlist).unwrap_or_default();
+        auto = board::auto_pcf_with(&netlist.ports, &clocks);
+        stray = board::stray_clocks(&netlist.ports, &clocks);
         let info = |code, msg| Diagnostic::info(Stage::Pcf, code, msg, Loc::default());
         let msg = "No hay restricciones .pcf: los pines se han asignado automáticamente por nombre de puerto";
         diagnostics.push(info("PCF_AUTO", msg.to_string()));
@@ -243,6 +271,15 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
     let (pins, pnr) = match (bound, pnr) {
         (Ok((pins, warns)), Ok(pnr)) => {
             diagnostics.extend(warns);
+            for port in stray {
+                let Some(pin) = pins.pin_of(port, 0).filter(|&p| p != BoardPin::Clk) else { continue };
+                let name = board::quote(&netlist.ports[port].name);
+                let msg = format!(
+                    "'{name}' es un reloj, pero se ha asignado a {pin}: solo avanzará al mover ese mando. Para que lo \
+                     mueva el reloj de la placa, ponlo en CLK en el .pcf"
+                );
+                diagnostics.push(Diagnostic::warning(Stage::Pcf, "CLOCK_PIN", msg, Loc::default()));
+            }
             (pins, pnr)
         }
         (bound, pnr) => {
@@ -250,11 +287,13 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
             if let Err(e) = bound {
                 err.diagnostics.extend(e);
             }
-            if let Err(e) = pnr {
-                err.diagnostics.push(e.to_diagnostic());
-                if let PnrError::Overflow(o) = e {
-                    err.utilization = Some(o.resources);
+            if let Err(mut e) = pnr {
+                if let PnrError::Overflow(o) = &mut e {
+                    err.suggested_device = smallest_fit(&req, &options, &netlist);
+                    o.suggestion = err.suggested_device.map(|d| d.name.to_string());
+                    err.utilization = Some(o.resources.clone());
                 }
+                err.diagnostics.push(e.to_diagnostic());
             }
             return Err(err);
         }
@@ -292,13 +331,30 @@ pub fn compile_with(req: CompileRequest<'_>, options: FlowOptions) -> Result<Com
     })
 }
 
+/// Chip más pequeño en el que cabe un diseño que no cabe en `req.device`. Si tienen distinto número de bloques DSP
+/// hay que repetir la síntesis: `netlist` lleva en LUT4 los productos que sobraban.
+fn smallest_fit(req: &CompileRequest<'_>, options: &FlowOptions, netlist: &Netlist) -> Option<&'static Device> {
+    devices().iter().filter(|d| d.id != req.device.id).find(|d| {
+        let fits = |n: &Netlist| pnr::check_capacity(n, d).is_ok();
+        if fits(netlist) {
+            return true;
+        }
+        let other = options.synth(d);
+        if other.dsp_blocks <= options.synth(req.device).dsp_blocks {
+            return false;
+        }
+        let Ok(front) = front_end_with(req.source, req.kind, req.top, &other) else { return false };
+        [Goal::Speed, Goal::Area].iter().any(|&g| front.lowered.map(g).is_ok_and(|o| fits(&o.netlist)))
+    })
+}
+
 /// Avisos de reloj objetivo incumplido y de cruces de dominio sin sincronizar.
 fn timing_warnings(t: &TimingReport) -> Vec<Diagnostic> {
     let warning = |code, msg| Diagnostic::warning(Stage::Sta, code, msg, Loc::default());
     let mut out = Vec::new();
     if let (Some(slack), Some(fmax)) = (t.setup_slack_ns.filter(|&s| s < 0.0), t.fmax_mhz) {
         let msg = format!(
-            "El diseño no llega a {} MHz: al camino crítico le faltan {:.2} ns (Fmax {fmax:.1} MHz)",
+            "El diseño no llega a {} MHz: al peor camino le faltan {:.2} ns (Fmax {fmax:.1} MHz)",
             t.target_freq_mhz, -slack
         );
         out.push(Diagnostic::info(Stage::Sta, "TIMING", msg, Loc::default()));

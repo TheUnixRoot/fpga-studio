@@ -313,8 +313,8 @@ impl Pin {
 pub(crate) enum PinRole {
     /// Entrada de LUT o dirección de lectura asíncrona.
     Comb,
-    /// Entrada muestreada por un reloj.
-    Setup,
+    /// Entrada muestreada por el reloj que se indica.
+    Setup(NetId),
     Output,
     Clock,
     Reset,
@@ -327,7 +327,7 @@ pub(crate) fn for_each_pin(netlist: &Netlist, mut f: impl FnMut(NetId, Pin, PinR
         l.used_inputs().for_each(|n| f(n, Pin::Lut(i), PinRole::Comb));
     }
     for (i, d) in netlist.dffs.iter().enumerate() {
-        f(d.d, Pin::Dff(i), PinRole::Setup);
+        f(d.d, Pin::Dff(i), PinRole::Setup(d.clk));
         f(d.clk, Pin::Dff(i), PinRole::Clock);
         if let Some(r) = d.rst {
             f(r, Pin::Dff(i), PinRole::Reset);
@@ -336,22 +336,23 @@ pub(crate) fn for_each_pin(netlist: &Netlist, mut f: impl FnMut(NetId, Pin, PinR
     for (i, b) in netlist.brams.iter().enumerate() {
         let clock_pin = Pin::Bram { bram: i, row: 0 };
         for r in &b.read_ports {
-            let role = if r.clk.is_some() { PinRole::Setup } else { PinRole::Comb };
+            let role = r.clk.map_or(PinRole::Comb, PinRole::Setup);
             r.addr.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_addr(i, k), role));
             if let Some(c) = r.clk {
                 f(c, clock_pin, PinRole::Clock);
             }
         }
         if let Some(w) = &b.write_port {
+            let role = PinRole::Setup(w.clk);
             f(w.clk, clock_pin, PinRole::Clock);
-            f(w.en, clock_pin, PinRole::Setup);
-            w.addr.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_addr(i, k), PinRole::Setup));
+            f(w.en, clock_pin, role);
+            w.addr.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_addr(i, k), role));
             let width = w.data.len();
-            w.data.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_data(i, k, width), PinRole::Setup));
+            w.data.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_data(i, k, width), role));
         }
     }
     for (i, d) in netlist.dsps.iter().enumerate() {
-        let role = if d.clk.is_some() { PinRole::Setup } else { PinRole::Comb };
+        let role = d.clk.map_or(PinRole::Comb, PinRole::Setup);
         d.a.iter().chain(&d.b).enumerate().for_each(|(k, &n)| f(n, Pin::dsp_factor(d, i, k), role));
         let control = Pin::Dsp { dsp: i, row: 0 };
         d.clk.iter().for_each(|&n| f(n, control, PinRole::Clock));

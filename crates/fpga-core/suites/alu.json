@@ -30,35 +30,44 @@
       "name": "AND (op = 2)", "points": 1,
       "steps": [
         { "sw": "0x3CF0", "btn": 2, "expect_led": "0x0030", "expect_seg": "0x2030" },
-        { "sw": "0x55AA", "btn": 2, "expect_led": "0x0100", "expect_seg": "0x2000" }
+        { "sw": "0x55AA", "btn": 2, "expect_led": "0x0100", "expect_seg": "0x2000" },
+        { "sw": "0x017F", "btn": 2, "expect_led": "0x0001", "expect_seg": "0x2001" }
       ]
     },
     {
       "name": "OR (op = 3)", "points": 1,
       "steps": [
         { "sw": "0x0CF0", "btn": 3, "expect_led": "0x02FC", "expect_seg": "0x30FC" },
-        { "sw": "0x0000", "btn": 3, "expect_led": "0x0100", "expect_seg": "0x3000" }
+        { "sw": "0x0000", "btn": 3, "expect_led": "0x0100", "expect_seg": "0x3000" },
+        { "sw": "0x017F", "btn": 3, "expect_led": "0x007F", "expect_seg": "0x307F" },
+        { "sw": "0x01FF", "btn": 3, "expect_led": "0x02FF", "expect_seg": "0x30FF" }
       ]
     },
     {
       "name": "XOR (op = 4)", "points": 1,
       "steps": [
         { "sw": "0x0FFF", "btn": 4, "expect_led": "0x02F0", "expect_seg": "0x40F0" },
-        { "sw": "0x5A5A", "btn": 4, "expect_led": "0x0100", "expect_seg": "0x4000" }
+        { "sw": "0x5A5A", "btn": 4, "expect_led": "0x0100", "expect_seg": "0x4000" },
+        { "sw": "0x017F", "btn": 4, "expect_led": "0x007E", "expect_seg": "0x407E" },
+        { "sw": "0x01FF", "btn": 4, "expect_led": "0x02FE", "expect_seg": "0x40FE" }
       ]
     },
     {
       "name": "Desplazamiento a la izquierda (op = 5)", "points": 1,
       "steps": [
         { "sw": "0x0181", "btn": 5, "expect_led": "0x0002", "expect_seg": "0x5002" },
-        { "sw": "0x0701", "btn": 5, "expect_led": "0x0280", "expect_seg": "0x5080" }
+        { "sw": "0x0701", "btn": 5, "expect_led": "0x0280", "expect_seg": "0x5080" },
+        { "sw": "0x017F", "btn": 5, "expect_led": "0x02FE", "expect_seg": "0x50FE" },
+        { "sw": "0x01FF", "btn": 5, "expect_led": "0x02FE", "expect_seg": "0x50FE" }
       ]
     },
     {
       "name": "Desplazamiento a la derecha (op = 6)", "points": 1,
       "steps": [
         { "sw": "0x0181", "btn": 6, "expect_led": "0x0040", "expect_seg": "0x6040" },
-        { "sw": "0x0F80", "btn": 6, "expect_led": "0x0001", "expect_seg": "0x6001" }
+        { "sw": "0x0F80", "btn": 6, "expect_led": "0x0001", "expect_seg": "0x6001" },
+        { "sw": "0x017F", "btn": 6, "expect_led": "0x003F", "expect_seg": "0x603F" },
+        { "sw": "0x01FF", "btn": 6, "expect_led": "0x007F", "expect_seg": "0x607F" }
       ]
     },
     {
@@ -67,6 +76,8 @@
         { "sw": "0x2010", "btn": 7, "expect_led": "0x0001", "expect_seg": "0x7001" },
         { "sw": "0x1020", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" },
         { "sw": "0x7F80", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" },
+        { "sw": "0xC800", "btn": 7, "expect_led": "0x0001", "expect_seg": "0x7001" },
+        { "sw": "0x00C8", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" },
         { "sw": "0x0505", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" }
       ]
     },

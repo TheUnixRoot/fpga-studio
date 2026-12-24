@@ -3,7 +3,7 @@
 import { importFiles, loadExample, selectDevice, setOption, synthesize } from './design.js';
 import { reset, setAuto, setHz, step } from './sim.js';
 import { currentExample, deviceById, isDirty, isEdited, isTargetMhz, on, state } from './store.js';
-import { decimal, faces, h, icon, integer, menuButton, notice, number, percent, setText, signed, toggle } from './ui.js';
+import { decimal, dismissNotice, faces, h, icon, integer, menuButton, notice, number, percent, setText, slackNs, toggle } from './ui.js';
 
 const RATES = [1, 5, 20, 100, 1000, 10000];
 
@@ -107,15 +107,22 @@ function designStatus() {
 
 /** Reloj objetivo y recursos dedicados con los que se sintetiza. */
 function techOptions() {
+  const apply = () => {
+    const value = mhz.valueAsNumber;
+    if (isTargetMhz(value)) {
+      dismissNotice('target');
+      setOption('targetMhz', value);
+    } else {
+      mhz.value = String(state.targetMhz);
+      notice('target', { kind: 'warning', text: `La frecuencia objetivo debe estar entre ${number(0.1)} y ${integer(1000)} MHz. Se mantiene en ${number(state.targetMhz)} MHz.` });
+    }
+  };
   const mhz = h('input', {
     type: 'number', class: 'small-field', min: '0.1', max: '1000', step: 'any', 'aria-label': 'Frecuencia objetivo en MHz',
-    onchange: () => {
-      const value = mhz.valueAsNumber;
-      if (isTargetMhz(value)) setOption('targetMhz', value);
-      else {
-        mhz.value = String(state.targetMhz);
-        notice('target', { kind: 'warning', text: `La frecuencia objetivo debe estar entre ${number(0.1)} y ${integer(1000)} MHz. Se mantiene en ${number(state.targetMhz)} MHz.` });
-      }
+    onchange: apply,
+    // Antes de que el atajo global sintetice: `change` no llega hasta salir del campo.
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) apply();
     },
   });
   const field = h('label', { class: 'field target', title: 'Reloj objetivo: la holgura dice si el diseño llega a tiempo a esa frecuencia' }, h('span', { class: 'key' }, 'Objetivo'), mhz, 'MHz');
@@ -160,7 +167,7 @@ function badges() {
     setText(fmax.val, t?.fmax_mhz ? `${decimal(t.fmax_mhz, 1)} MHz` : '–');
     fmax.node.title = t?.combinational_only ? 'Diseño combinacional: frecuencia equivalente a su retardo' : 'Frecuencia máxima de reloj según el análisis estático de tiempos';
     const setup = t?.setup_slack_ns ?? null;
-    setText(slack.val, setup === null ? '–' : `${t.timing_met ? 'PASS' : 'VIOLATION'} ${signed(setup, 1)} ns`);
+    setText(slack.val, setup === null ? '–' : `${t.timing_met ? 'PASS' : 'VIOLATION'} ${slackNs(setup, 1)}`);
     slack.node.classList.toggle('pass', setup !== null && t.timing_met);
     slack.node.classList.toggle('over', setup !== null && !t.timing_met);
     slack.node.title = setup === null ? '' : `Holgura de setup a ${number(t.target_freq_mhz)} MHz (periodo de ${decimal(t.target_period_ns, 2)} ns)`;

@@ -263,15 +263,19 @@ impl Workbench {
     }
 }
 
-/// Puertos que recibe el reloj de la placa: los asignados a `CLK` o, si no hay ninguno, los que el
+/// Puertos, o bits `nombre[i]` de un puerto, que reciben el reloj de la placa: los asignados a `CLK` o, si no hay ninguno, los que el
 /// diseño usa como reloj y no están conectados a otro mando (un pulsador puede ser un reloj manual).
 fn clock_ports(c: &Compiled) -> Result<Vec<String>, SimError> {
     let nl = &c.netlist;
     let bound: Vec<_> = c.pins.clock_nets().collect();
     let is_input = |name: &String| nl.port(name).filter(|p| p.dir == PortDir::Input);
     if !bound.is_empty() {
-        let on_clk = |p: &&crate::netlist::TopPort| p.dir == PortDir::Input && p.nets.iter().any(|n| bound.contains(n));
-        return Ok(nl.ports.iter().filter(on_clk).map(|p| p.name.clone()).collect());
+        let inputs = nl.ports.iter().filter(|p| p.dir == PortDir::Input);
+        let on_clk = inputs.flat_map(|p| {
+            let bits = p.nets.iter().enumerate().filter(|(_, n)| bound.contains(n));
+            bits.map(move |(i, _)| if p.nets.len() == 1 { p.name.clone() } else { format!("{}[{i}]", p.name) })
+        });
+        return Ok(on_clk.collect());
     }
     let mut free = netlist_clock_ports(nl)?;
     free.retain(|name| is_input(name).is_some_and(|p| !c.pins.pins.iter().any(|b| p.nets.contains(&b.net))));

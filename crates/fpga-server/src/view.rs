@@ -266,7 +266,7 @@ pub fn vga(w: &Workbench, dirty: bool) -> Value {
     let pixels = || base64(w.vga().pixels().iter().flat_map(|&c| rgb888(c)));
     json!({
         "used": w.compiled().pins.has_vga(), "width": VGA_WIDTH, "height": VGA_HEIGHT,
-        "pixel_writes": w.vga().pixel_writes(), "dirty": dirty, "rgb": dirty.then(pixels),
+        "pixel_writes": w.vga().pixel_writes(), "revision": w.vga().revision(), "dirty": dirty, "rgb": dirty.then(pixels),
     })
 }
 
@@ -385,7 +385,8 @@ pub fn summary_text(c: &Compiled) -> String {
     }
     match t.fmax_mhz {
         Some(f) => {
-            let _ = writeln!(o, "  Fmax  {f:.1} MHz (camino crítico {:.2} ns)", t.critical_path_ns);
+            let half = if t.half_cycle { ", de medio ciclo" } else { "" };
+            let _ = writeln!(o, "  Fmax  {f:.1} MHz (camino crítico {:.2} ns{})", t.critical_path_ns, half);
             let _ = writeln!(
                 o,
                 "        lógica {:.2} ns ({:.0} %) · enrutado {:.2} ns ({:.0} %) · {} niveles de LUT · {}",

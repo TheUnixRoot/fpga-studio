@@ -12,6 +12,8 @@ export class ApiError extends Error {
     this.status = status;
     this.diagnostics = body?.diagnostics ?? [];
     this.utilization = body?.utilization ?? null;
+    /** Chip en el que sí cabría el diseño. */
+    this.suggested = body?.suggested_device ?? null;
   }
 }
 

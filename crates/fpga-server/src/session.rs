@@ -4,6 +4,8 @@ use axum::body::Bytes;
 use fpga_core::workbench::Workbench;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::OwnedMutexGuard;
 
 /// Sesiones simultáneas (varias aulas); al superar el máximo se descarta la que lleva más tiempo sin usarse.
 pub const MAX_SESSIONS: usize = 128;
@@ -13,9 +15,12 @@ const MAX_WEIGHT: usize = 384 << 20;
 /// Pantalla, cola y registro del puerto serie, llenos.
 const PERIPHERALS: usize = 256 << 10;
 
+/// Sumado a la espera de `Pool` queda por debajo del plazo de inactividad de `net`: ver `pool::MAX_WAIT`.
+const LOCK_WAIT: Duration = Duration::from_secs(40);
+
 pub struct Lab {
     /// Con cerrojo asíncrono: las peticiones que esperan turno en una sesión no ocupan ningún hilo.
-    pub bench: Arc<tokio::sync::Mutex<Workbench>>,
+    bench: Arc<tokio::sync::Mutex<Workbench>>,
     /// Turno de la petición de síntesis que lo creó; identifica al diseño en las respuestas.
     pub design: u64,
     /// Informe JSON de la última síntesis, para recuperar la interfaz al recargar la página.
@@ -28,6 +33,11 @@ impl Lab {
         // La netlist y el P&R en memoria ocupan aproximadamente lo mismo que su JSON.
         let weight = 2 * report.len() + bench.trace().max_bytes() + PERIPHERALS;
         Lab { bench: Arc::new(tokio::sync::Mutex::new(bench)), design, report, weight }
+    }
+
+    /// Espera el turno en la placa; `None` si no llega a tiempo.
+    pub async fn lock(&self) -> Option<OwnedMutexGuard<Workbench>> {
+        tokio::time::timeout(LOCK_WAIT, self.bench.clone().lock_owned()).await.ok()
     }
 }
 

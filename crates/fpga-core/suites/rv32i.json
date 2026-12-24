@@ -1,6 +1,6 @@
 {
   "name": "Procesador Mini-RV32I",
-  "description": "Seis programas en ensamblador RISC-V ejecutados en el procesador sintetizado: aritmética, memoria, entrada y salida, saltos, Fibonacci y suma de un vector.",
+  "description": "Programas en ensamblador RISC-V ejecutados en el procesador sintetizado: aritmética, los 32 registros, memoria, entrada y salida, saltos, subrutinas, reset, Fibonacci, suma de un vector y pantalla.",
   "device": "edu1k",
   "pcf": "set_io clk CLK\nset_io rst RST\nset_io sw[15:0] SW[15:0]\nset_io led[15:0] LED[15:0]\nset_io seg_val[15:0] SEG_VAL[15:0]\nset_io vga_x[5:0] VGA_X[5:0]\nset_io vga_y[5:0] VGA_Y[5:0]\nset_io vga_rgb[11:0] VGA_RGB[11:0]\nset_io vga_we VGA_WE\n",
   "max_lut4": 600,
@@ -27,6 +27,134 @@
           ],
           "isa": "rv32i", "cycles": 12, "expect_led": 1001, "expect_seg": 1001
         }
+      ]
+    },
+    {
+      "name": "Los 32 bits de cada operación", "points": 1,
+      "steps": [
+        {
+          "bram_program": [
+            "li   a0, 0",
+            "li   t0, 0x100",
+            "beq  t0, zero, fin      # solo difieren en el bit 8",
+            "lui  t1, 0x10",
+            "and  t2, t1, t1",
+            "beq  t2, zero, fin      # and pierde los bits altos",
+            "addi a0, a0, 1",
+            "lui  t3, 0x80000",
+            "li   t4, 1",
+            "slt  t5, t3, t4         # -2147483648 < 1, aunque la resta desborde",
+            "add  a0, a0, t5",
+            "add  a0, a0, t5",
+            "lui  s0, 0xFFFFF",
+            "li   s1, -1",
+            "slt  s2, s0, s1         # -4096 < -1",
+            "add  a0, a0, s2",
+            "fin: sw a0, 0xFC(zero)",
+            "alto: j alto"
+          ],
+          "isa": "rv32i", "cycles": 24, "expect_led": 4
+        }
+      ]
+    },
+    {
+      "name": "Los 32 registros son distintos", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "li   t0, 7              # x5",
+            "li   s5, 9              # x21 = x5 + 16",
+            "add  t0, t0, s5",
+            "li   a0, 3              # x10",
+            "li   s10, 5             # x26 = x10 + 16",
+            "add  t0, t0, a0",
+            "li   zero, 100          # x0 vale siempre 0",
+            "add  t0, t0, zero",
+            "sw   t0, 0xFC(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 12, "expect_led": 19
+        }
+      ]
+    },
+    {
+      "name": "Memoria con palabras de 32 bits", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "li   s0, 0x200",
+            "li   t0, 0x12345678",
+            "sw   t0, -4(s0)         # desplazamiento negativo",
+            "sw   zero, 0x7C(zero)   # la misma palabra si dmem solo tuviera 32",
+            "li   s1, 0x1F8",
+            "lw   t1, 4(s1)",
+            "lw   t2, -4(s0)",
+            "li   a0, 1",
+            "bne  t1, t0, fin",
+            "bne  t2, t0, fin",
+            "sw   t0, 0xFC(zero)     # la E/S tapa a dmem",
+            "li   t0, 0x2A",
+            "sw   t0, 0x000(zero)    # dmem[0] y dmem[128] son palabras distintas",
+            "sw   zero, 0x200(zero)",
+            "lw   a0, 0x000(zero)",
+            "fin: sw a0, 0xFC(zero)",
+            "alto: j alto"
+          ],
+          "isa": "rv32i", "cycles": 28, "expect_led": "0x002A"
+        }
+      ]
+    },
+    {
+      "name": "Subrutinas con jal y jalr", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "li   a0, 0",
+            "jal  ra, aqui",
+            "aqui: jalr t0, 16(ra)   # salta 4 instrucciones y guarda pc + 4",
+            "li   a0, 1",
+            "li   a0, 2",
+            "li   a0, 3",
+            "sub  t0, t0, ra         # 4",
+            "add  a0, a0, t0",
+            "sw   a0, 0xFC(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 12, "expect_led": 4
+        }
+      ]
+    },
+    {
+      "name": "Saltos largos", "points": 1,
+      "steps": [
+        {
+          "bram_program": [
+            "        li   a0, 1",
+            "        j    lejos",
+            "atras:  addi a0, a0, 4",
+            "        sw   a0, 0xFC(zero)",
+            "fin:    j    fin",
+            "nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop\nnop",
+            "lejos:  addi a0, a0, 2",
+            "        bnez a0, atras"
+          ],
+          "isa": "rv32i", "cycles": 12, "expect_led": 7
+        }
+      ]
+    },
+    {
+      "name": "El reset reinicia el programa", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "li   t0, 7",
+            "sw   t0, 0xFC(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 10, "expect_led": 7
+        },
+        { "reset": true, "expect_led": 0, "expect_seg": 0 },
+        { "cycles": 10, "expect_led": 7 }
       ]
     },
     {
@@ -136,12 +264,15 @@
       "steps": [
         {
           "bram_program": [
+            "li   t1, 1",
+            "sw   t1, 0xFC(zero)     # los LED no son la pantalla",
             "lui  t0, 0x522         # y = 20, x = 33",
             "addi t0, t0, -128        # color #F80",
             "sw   t0, 0xF8(zero)",
-            "fin: j fin"
+            "fin: beq t1, t1, fin"
           ],
-          "isa": "rv32i", "cycles": 8, "expect_vga_pixel": [{"x": 33, "y": 20, "rgb": "#F80"}, {"x": 34, "y": 20, "rgb": "#000"}]
+          "isa": "rv32i", "cycles": 16, "expect_led": 1,
+          "expect_vga_pixel": [{"x": 33, "y": 20, "rgb": "#F80"}, {"x": 34, "y": 20, "rgb": "#000"}, {"x": 0, "y": 0, "rgb": "#000"}, {"x": 1, "y": 0, "rgb": "#000"}]
         }
       ]
     }

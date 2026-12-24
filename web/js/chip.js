@@ -3,8 +3,8 @@
 import { ChipPainter, CONGESTION, DETAIL, OCCUPANCY } from './chip-draw.js';
 import { ChipModel, portName } from './chip-model.js';
 import { inspect } from './chip-inspector.js';
-import { fittingDevice, selectDevice, synthesize } from './design.js';
-import { delayBar, RESOURCES, slackRows, timingAlerts } from './report.js';
+import { selectDevice, synthesize } from './design.js';
+import { delayBar, pathKind, RESOURCES, slackRows, timingAlerts } from './report.js';
 import { deviceById, on, state } from './store.js';
 import {
   decimal, emptyState, faces, fitCanvas, frame, h, hideTooltip, icon, integer, percent, reducedMotion, showTooltip, Tabs, toggle, wheelZooms,
@@ -303,7 +303,7 @@ export function chipView() {
     pathPanel.replaceChildren(
       slackRows(t),
       ...timingAlerts(t),
-      h('div', { class: 'path-head' }, h('h4', {}, 'Camino crítico'), h('span', { class: 'muted' }, `${decimal(t.critical_path_ns, 2)} ns · ${t.path_kind}`)),
+      h('div', { class: 'path-head' }, h('h4', {}, 'Camino crítico'), h('span', { class: 'muted' }, `${decimal(t.critical_path_ns, 2)} ns · ${pathKind(t)}`)),
       delayBar(t),
       h('div', { class: 'path-cols muted' }, h('span', {}, 'Paso'), h('span', {}, 'Acumulado, ns')),
       h('ol', { class: 'steps' }, rows),
@@ -336,8 +336,8 @@ export function chipView() {
   }
 
   // ---------------------------------------------------------------- Estados
-  function overflowMessage({ utilization, deviceId }) {
-    const fits = fittingDevice(utilization);
+  function overflowMessage({ utilization, deviceId, suggested }) {
+    const fits = deviceById(suggested);
     const device = deviceById(deviceId);
     const rows = utilization.map((r) =>
       h(

@@ -2,10 +2,11 @@
 //!
 //! Dos elementos están en el mismo dominio si su reloj procede de la misma fuente, aunque sea por flancos
 //! contrarios. Un dato que cruza de dominio puede llegar en pleno flanco del destino: el único cruce que se da por
-//! bueno es el sincronizador clásico, un DFF que toma directamente la salida de un registro y alimenta solo a otro
-//! DFF de su mismo dominio.
+//! bueno es el sincronizador clásico, un DFF que toma la salida de un registro y alimenta solo a otro DFF de su mismo
+//! dominio. Delante de cada uno se admite una LUT: la inversión, la habilitación o el reset síncrono, que este chip no
+//! tiene en los propios DFF. Un reloj que se usa como dato cruza igual que un registro.
 
-use crate::netlist::{CombCell, Driver, NetId, Netlist};
+use crate::netlist::{CombCell, Driver, NetId, Netlist, NET1};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,18 +40,23 @@ pub struct CdcReport {
     pub synchronized: usize,
 }
 
-/// Net del que procede un reloj siguiendo buffers e inversores.
-fn clock_source(nl: &Netlist, drivers: &[Option<Driver>], mut net: NetId) -> NetId {
+/// Net del que procede un reloj siguiendo buffers e inversores, y si hay un número impar de estos últimos.
+pub(super) fn clock_source(nl: &Netlist, drivers: &[Option<Driver>], mut net: NetId) -> (NetId, bool) {
+    let mut inverted = false;
     for _ in 0..nl.luts.len() {
         match drivers[net as usize] {
             Some(Driver::Lut(l)) if !nl.luts[l].latch => match nl.luts[l].single_input() {
-                Some(n) => net = n,
+                Some(n) => {
+                    let high = (0..4).filter(|&k| nl.luts[l].inputs[k] == n || nl.luts[l].inputs[k] == NET1);
+                    inverted ^= !nl.luts[l].eval(high.map(|k| 1 << k).sum());
+                    net = n;
+                }
                 None => break,
             },
             _ => break,
         }
     }
-    net
+    (net, inverted)
 }
 
 struct Domains<'a> {
@@ -62,7 +68,7 @@ struct Domains<'a> {
 
 impl Domains<'_> {
     fn of(&mut self, clk: NetId) -> u8 {
-        let source = clock_source(self.nl, self.drivers, clk);
+        let source = clock_source(self.nl, self.drivers, clk).0;
         if let Some(&d) = self.index.get(&source) {
             return d;
         }
@@ -102,6 +108,8 @@ pub(super) fn analyze(nl: &Netlist, drivers: &[Option<Driver>]) -> CdcReport {
         reach[net as usize] = 1 << d;
         origin[net as usize].insert(d, net);
     };
+    let is_input = |n: NetId| matches!(drivers[n as usize], Some(Driver::Input { .. }));
+    dom.clocks.iter().enumerate().filter(|(_, &c)| is_input(c)).for_each(|(d, &c)| launch(c, d as u8));
     nl.dffs.iter().zip(&dff_domain).for_each(|(f, &d)| launch(f.q, d));
     for (m, d) in nl.dsps.iter().zip(&dsp_domain) {
         d.iter().for_each(|&d| m.p.iter().for_each(|&n| launch(n, d)));
@@ -134,26 +142,53 @@ pub(super) fn analyze(nl: &Netlist, drivers: &[Option<Driver>]) -> CdcReport {
     // Sumideros de cada net: cuántos y, si son `D` de un DFF, cuál.
     let mut sinks = vec![0u32; drivers.len()];
     nl.for_each_sink(|n| sinks[n as usize] += 1);
-    let mut next: HashMap<NetId, usize> = HashMap::new();
-    nl.dffs.iter().enumerate().for_each(|(i, d)| {
-        next.insert(d.d, i);
-    });
+    let mut dff_sinks: HashMap<NetId, Vec<usize>> = HashMap::new();
+    nl.dffs.iter().enumerate().for_each(|(i, d)| dff_sinks.entry(d.d).or_default().push(i));
+    let mut lut_sinks: HashMap<NetId, Vec<usize>> = HashMap::new();
+    for (i, l) in nl.luts.iter().enumerate().filter(|(_, l)| !l.latch) {
+        l.used_inputs().for_each(|n| lut_sinks.entry(n).or_default().push(i));
+    }
     let launched_by_register = |n: NetId| match drivers[n as usize] {
         Some(Driver::Dff(_)) => true,
         Some(Driver::Dsp { dsp, .. }) => nl.dsps[dsp].clk.is_some(),
         Some(Driver::Bram { bram, port, .. }) => nl.brams[bram].read_ports[port].clk.is_some(),
-        _ => false,
+        _ => dom.clocks.contains(&n),
     };
+    let foreign = |n: NetId, d: u8| reach[n as usize] & !(1 << d) != 0;
     let is_synchronizer = |i: usize| {
         let (f, d) = (&nl.dffs[i], dff_domain[i]);
-        let second = next.get(&f.q).is_some_and(|&j| j != i && dff_domain[j] == d);
-        launched_by_register(f.d) && sinks[f.q as usize] == 1 && second
+        let taken = match drivers[f.d as usize] {
+            _ if launched_by_register(f.d) => true,
+            Some(Driver::Lut(l)) if !nl.luts[l].latch && sinks[f.d as usize] == 1 => {
+                let mut inputs = nl.luts[l].used_inputs().filter(|&n| foreign(n, d));
+                inputs.next().is_some_and(launched_by_register) && inputs.next().is_none()
+            }
+            _ => false,
+        };
+        // Segundo biestable al que va a parar todo lo que alimenta el primero.
+        let direct = dff_sinks.get(&f.q).map_or(&[][..], Vec::as_slice);
+        let luts = lut_sinks.get(&f.q).map_or(&[][..], Vec::as_slice);
+        let mut next = direct.to_vec();
+        for &l in luts {
+            let out = nl.luts[l].output;
+            // Otra entrada recién capturada del dominio ajeno: se combinan dos bits que pueden llegar desfasados.
+            let fresh = nl.luts[l].used_inputs().any(|n| {
+                n != f.q && matches!(drivers[n as usize], Some(Driver::Dff(k)) if foreign(nl.dffs[k].d, dff_domain[k]))
+            });
+            match dff_sinks.get(&out).map(Vec::as_slice) {
+                Some(&[j]) if sinks[out as usize] == 1 && !fresh => next.push(j),
+                _ => return false,
+            }
+        }
+        next.retain(|&j| j != i);
+        next.dedup();
+        let second = matches!(next[..], [j] if dff_domain[j] == d);
+        taken && second && sinks[f.q as usize] as usize == direct.len() + luts.len()
     };
 
     let mut found: BTreeMap<(u8, u8, String, String), usize> = BTreeMap::new();
     let mut capture = |net: NetId, to: u8, dff: Option<usize>, dest: &str| {
-        let foreign = reach[net as usize] & !(1 << to);
-        if foreign == 0 {
+        if !foreign(net, to) {
             return;
         }
         if dff.is_some_and(is_synchronizer) {

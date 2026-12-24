@@ -1,5 +1,6 @@
 /* Evaluador */
-.grader { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(320px, 1fr); }
+.panel:has(> .grader) { container-type: inline-size; }
+.grader { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(360px, 1fr); }
 .grade-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .grade-results { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .grade-results > h3 { margin-top: 8px; }
@@ -26,13 +27,14 @@
 .case-error { padding: 4px 10px 8px; color: var(--red-tx); overflow-wrap: anywhere; }
 .case table { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--bg0); border-top: 1px solid var(--line-soft); }
 .case th { font-weight: 400; text-align: left; color: var(--tx3); }
-.case th, .case td { padding: 3px 8px; vertical-align: baseline; border-bottom: 1px solid var(--line-soft); }
-.case th:nth-child(1) { width: 32px; }
-.case th:nth-child(2) { width: 46px; }
-.case th:nth-child(3) { width: 62px; }
+.case th, .case td { padding: 3px 6px; vertical-align: baseline; border-bottom: 1px solid var(--line-soft); }
+.case th:nth-child(1) { width: 26px; }
+.case th:nth-child(2) { width: 40px; }
+.case th:nth-child(3) { width: 54px; }
+.case th:nth-child(4) { width: 98px; }
 .case .value { overflow-wrap: anywhere; white-space: pre-wrap; }
 .case tr.bad td:last-child { color: var(--red-tx); }
 
-@media (max-width: 720px) {
+@container (max-width: 680px) {
   .grader { grid-template-columns: 1fr; grid-template-rows: 1fr 1.4fr; }
 }

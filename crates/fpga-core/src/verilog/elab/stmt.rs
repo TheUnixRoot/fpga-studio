@@ -279,8 +279,13 @@ impl<'a, 's> Elab<'a, 's, '_> {
         match single_bit(&ir) {
             Some((sig, bit)) => Ok(Edge { sig, bit, posedge }),
             None => {
-                let msg =
-                    format!("un flanco necesita una señal de 1 bit y esta expresión tiene {} o no lo es", ir.width);
+                let msg = if ir.width == 1 {
+                    "posedge y negedge necesitan una señal, no una expresión: declárala antes (wire g = ...; y posedge \
+                     g) o, mejor, usa un solo reloj con habilitación: always @(posedge clk) if (en) ..."
+                        .to_string()
+                } else {
+                    format!("un flanco necesita una señal de 1 bit y esta tiene {}: elige uno, como clk[0]", ir.width)
+                };
                 self.error("INVALID_SEQ", msg, e.loc)
             }
         }

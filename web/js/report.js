@@ -1,10 +1,10 @@
 // Columna derecha: ocupación, tiempos, síntesis y mensajes del diseño.
 
-import { fittingDevice, selectDevice } from './design.js';
+import { selectDevice } from './design.js';
 import { diagnosticItem } from './diagnostics.js';
 import { goToDiagnostic, hasPlace } from './sources.js';
 import { deviceById, diagnostics, on, state } from './store.js';
-import { decimal, h, icon, integer, number, percent, signed, toggle } from './ui.js';
+import { decimal, h, icon, integer, number, percent, slackNs, toggle } from './ui.js';
 
 export const RESOURCES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S', DSP: 'DSP' };
 const FILTERS = { error: 'Errores', warning: 'Avisos', info: 'Info' };
@@ -24,7 +24,7 @@ function render() {
   const r = state.report;
   const parts = [];
   if (state.failure && !over) parts.push(log());
-  if (over) parts.push(utilization(over, deviceById(state.failure.deviceId).name));
+  if (over) parts.push(utilization(over, deviceById(state.failure.deviceId).name, deviceById(state.failure.suggested)));
   else if (r) {
     if (state.failure) parts.push(h('p', { class: 'report-note' }, `Datos del diseño anterior: ${r.name} en ${r.device.name}.`));
     parts.push(utilization(r.utilization, r.device.name), timing(r), synthesis(r));
@@ -36,9 +36,9 @@ function render() {
 const section = (title, aside, ...children) =>
   h('section', { class: 'report-section' }, h('header', {}, h('h3', {}, title), h('span', { class: 'ellipsis muted', title: aside }, aside)), ...children);
 
-function utilization(resources, deviceName) {
+/** `fits`: chip en el que sí cabría. */
+function utilization(resources, deviceName, fits = null) {
   const over = resources.filter((r) => r.overflow);
-  const fits = over.length > 0 && fittingDevice(resources);
   return section(
     'Ocupación',
     deviceName,
@@ -74,6 +74,9 @@ function utilization(resources, deviceName) {
 const rows = (items) =>
   h('dl', { class: 'facts' }, items.filter(Boolean).flatMap(([k, v, title, bad]) => [h('dt', { title: title ?? '' }, k), h('dd', { class: `mono${bad ? ' bad' : ''}` }, v)]));
 
+/** Extremos del camino crítico. */
+export const pathKind = (t) => `${t.path_kind ?? ''}${t.half_cycle ? ' · medio ciclo' : ''}`;
+
 /** Barra apilada lógica/cable; también la usa el panel del camino crítico. */
 export function delayBar(t) {
   const part = (cls, label, ns, pct) =>
@@ -91,7 +94,7 @@ export function delayBar(t) {
   );
 }
 
-const nanoseconds = (ns) => (ns === null ? 'sin caminos' : `${signed(ns, 2)} ns`);
+const nanoseconds = (ns) => (ns === null ? 'sin caminos' : slackNs(ns, 2));
 
 /** Fmax, reloj objetivo y holguras; también en la pestaña «Chip y floorplan». */
 export const slackRows = (t, withFmax = true) =>
@@ -128,14 +131,14 @@ function timing({ timing: t }) {
   const reg = t.fmax_reg2reg_mhz;
   return section(
     'Tiempos',
-    t.path_kind ?? '',
+    pathKind(t),
     h('div', { class: 'fmax' }, h('b', { class: 'mono' }, decimal(t.fmax_mhz, 1)), ' MHz', h('span', { class: 'muted' }, 'Fmax')),
     t.combinational_only && h('p', { class: 'muted' }, 'Sin registros: la frecuencia solo es orientativa.'),
     delayBar(t),
     slackRows(t, false),
     ...timingAlerts(t),
     rows([
-      ['Periodo mínimo', `${decimal(t.critical_path_ns, 2)} ns`],
+      ['Periodo mínimo', `${decimal(1000 / t.fmax_mhz, 2)} ns`, t.half_cycle ? 'El doble del camino crítico, que va de un flanco del reloj al contrario' : 'Lo que tarda el camino crítico'],
       ['LUT4 en el camino', integer(t.lut_levels), 'LUT4 encadenadas en el camino crítico, el más lento contando también los cables'],
       reg && Math.abs(reg - t.fmax_mhz) > 0.05 && ['Fmax reg→reg', `${decimal(reg, 1)} MHz`, 'Límite entre registros, sin contar las patillas de entrada y salida'],
       ['Extremos analizados', integer(t.endpoints)],

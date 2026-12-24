@@ -115,9 +115,39 @@ impl FreePins {
 /// La pantalla solo se usa si hay puertos para el color y para la escritura (`vga_rgb` y `vga_we`): un
 /// controlador VGA clásico, con `vga_hs` y `vga_vs`, no sabría manejarla.
 pub fn auto_pcf(ports: &[TopPort]) -> String {
+    auto_pcf_with(ports, &[])
+}
+
+/// Función de cada puerto. Si ninguno se llama como un reloj, lo es el primero de `clocks` con un nombre neutro.
+fn port_roles(ports: &[TopPort], clocks: &[String]) -> Vec<Role> {
+    let mut roles: Vec<Role> = ports.iter().map(guess_role).collect();
+    if !roles.contains(&Role::Clock) {
+        let neutral = |(p, r): (&TopPort, &Role)| {
+            *r == Role::Other && p.dir == PortDir::Input && p.nets.len() == 1 && clocks.contains(&p.name)
+        };
+        if let Some(i) = ports.iter().zip(&roles).position(neutral) {
+            roles[i] = Role::Clock;
+        }
+    }
+    roles
+}
+
+/// Puertos de `clocks` que [`auto_pcf_with`] no puede llevar a `CLK` porque ya lo ocupa otro. No incluye los que se
+/// llaman como un mando: un pulsador puede ser un reloj manual.
+pub fn stray_clocks(ports: &[TopPort], clocks: &[String]) -> Vec<usize> {
+    let roles = port_roles(ports, clocks);
+    let main = roles.iter().position(|&r| r == Role::Clock);
+    let stray = |i: &usize| {
+        Some(*i) != main && clocks.contains(&ports[*i].name) && matches!(roles[*i], Role::Clock | Role::Other)
+    };
+    (0..ports.len()).filter(stray).collect()
+}
+
+/// Como [`auto_pcf`], sabiendo qué puertos usa el diseño como reloj.
+pub fn auto_pcf_with(ports: &[TopPort], clocks: &[String]) -> String {
     let mut free = FreePins::new();
     let mut slots: Vec<Vec<Option<BoardPin>>> = ports.iter().map(|p| vec![None; p.nets.len()]).collect();
-    let mut roles: Vec<Role> = ports.iter().map(guess_role).collect();
+    let mut roles = port_roles(ports, clocks);
     if roles.contains(&Role::Anode) && !roles.contains(&Role::Segments) {
         // Con ánodos, los siete segmentos pueden llamarse de cualquier forma (`LED_out`, `display`...).
         if let Some(i) = ports.iter().position(|p| p.dir == PortDir::Output && p.nets.len() == 7) {

@@ -130,7 +130,8 @@ body.resizing { cursor: col-resize; user-select: none; }
   .rail span { writing-mode: horizontal-tb; }
 }
 @media (max-width: 720px) {
-  html { scroll-padding-top: 84px; }
+  html { scroll-padding-top: 104px; }
   .bar.clock { gap: 6px; }
-  .bar.clock .sep, .bar.clock .badges { display: none; }
+  /* De los indicadores queda el que no se ve en otra parte: si se cumple el reloj objetivo. */
+  .bar.clock .sep, .bar.clock .badge:not(:last-child) { display: none; }
 }

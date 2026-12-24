@@ -147,6 +147,7 @@ async function run(turnOff) {
       state.failure = {
         message: e.message, diagnostics: e.diagnostics, deviceId: source.device_id,
         utilization: e.utilization?.some((r) => r.overflow) ? e.utilization : null,
+        suggested: e.suggested,
       };
       state.outdated = sourceKey() !== e.tag;
       announce(`La síntesis ha fallado: ${e.message}`);
@@ -233,12 +234,6 @@ export async function setOption(key, value) {
   changed();
   await synthesize();
 }
-
-/** Chip más pequeño en el que caben los recursos indicados. */
-export const fittingDevice = (utilization) =>
-  state.devices.find((d) =>
-    utilization.every((r) => r.used <= { LUT4: d.lut4, DFF: d.dff, BRAM: d.bram, IO: d.io, DSP: d.dsp }[r.kind]),
-  );
 
 export function editCode(text) {
   state.code = text;

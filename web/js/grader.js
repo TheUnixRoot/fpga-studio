@@ -44,6 +44,7 @@ export function graderView() {
   const editor = new CodeEditor({
     language: 'json', label: 'Suite de pruebas (JSON)', hint: 'Ctrl+Intro: ejecutar evaluación', onSubmit: run,
     onChange: (text) => {
+      state.suite ??= { preset: null, text: '' };
       state.suite.text = text;
       save();
       showStale();
@@ -68,16 +69,20 @@ export function graderView() {
   const preset = (id = state.suite?.preset) => presets.find((p) => p.id === id);
 
   function showSelect() {
+    const chosen = state.suite.preset;
     select.replaceChildren(
       ...presets.map((p) => h('option', { value: p.id }, p.title)),
+      // Todavía sin el catálogo: se conserva el nombre de la que estaba elegida.
+      ...(chosen && !preset() ? [h('option', { value: chosen }, chosen)] : []),
       h('option', { value: OWN }, 'Suite propia'),
     );
-    select.value = state.suite.preset ?? OWN;
+    select.value = chosen ?? OWN;
     openExample.hidden = !preset();
   }
 
   async function choose(id) {
-    const original = preset()?.suite ?? TEMPLATE;
+    // Sin el catálogo no se sabe si la incluida está editada: se pregunta siempre.
+    const original = state.suite.preset ? preset()?.suite : TEMPLATE;
     const accepted = state.suite.text === original || state.suite.text.trim() === '' || (await confirmDialog({
       title: '¿Descartar tu suite?',
       text: 'Has editado la suite actual. Si eliges otra, se sustituirá y no se podrá recuperar.',
@@ -99,12 +104,17 @@ export function graderView() {
   let loading = null;
   /** Carga las suites incluidas la primera vez que hace falta. */
   function load() {
-    loading ??= api.get('/grade/presets').then(({ presets: list }) => {
+    if (loading) return loading;
+    if (state.suite) {
+      // Lo guardado se ve aunque el servidor no responda.
+      if (editor.value !== state.suite.text) editor.value = state.suite.text;
+      showSelect();
+    }
+    loading = api.get('/grade/presets').then(({ presets: list }) => {
       presets = list;
-      if (state.suite) {
-        editor.value = state.suite.text;
-        showSelect();
-      } else {
+      // Mientras tanto se ha podido escribir en el editor: no se toca.
+      if (state.suite) showSelect();
+      else {
         const own = presets.find((p) => p.example === state.exampleId);
         setSuite((own ?? presets[0]).id);
       }
@@ -117,7 +127,10 @@ export function graderView() {
 
   // ---------------------------------------------------------------- Evaluación
   async function run() {
-    if (busy || state.busy || !state.suite) return;
+    if (busy || state.busy) return;
+    if (!state.suite) await load();
+    if (!state.suite || busy || state.busy) return;
+    const focused = document.activeElement;
     const source = currentSource();
     if (source.source === null) {
       showProblems([{ severity: 'error', stage: 'sim', code: 'NETLIST', message: `Vuelve a importar «${state.netlist.name}»: es demasiado grande para conservarla en el navegador.` }]);
@@ -138,20 +151,23 @@ export function graderView() {
       showResults();
       announce(`Evaluación terminada: ${report.score} de ${report.max_score} puntos`);
     } catch (e) {
-      if (!(e instanceof api.ApiError)) reportFailure(e, run);
+      // Sin conexión, o un servidor saturado: ni el diseño ni la suite tienen la culpa.
+      if (!(e instanceof api.ApiError) || e.status >= 500) reportFailure(e, run);
       else {
         last = null;
         const place = /línea (\d+), columna (\d+)/.exec(e.message);
         const own = { severity: 'error', stage: 'suite', code: 'SUITE', message: e.message, line: place && Number(place[1]), col: place && Number(place[2]) };
         const errors = e.diagnostics.filter((d) => d.severity === 'error');
         showProblems(errors.length ? errors : [own], errors.length === 0);
-        showFailure(errors.length > 0);
+        showFailure(errors, e.status === 413);
         announce(`No se ha podido evaluar: ${e.message}`);
       }
     } finally {
       busy = false;
       runFaces.show(0);
       runButton.disabled = state.busy;
+      // Al desactivar el botón el navegador le quita el foco.
+      if (document.activeElement === document.body) focused?.focus({ preventScroll: true });
       showStale();
     }
   }
@@ -180,11 +196,15 @@ export function graderView() {
     results.replaceChildren(emptyState('exam', 'Pon nota a tu diseño', 'La evaluación sintetiza el código del editor, comprueba los límites de recursos y velocidad, y mueve la placa caso por caso sobre la netlist.'));
   }
 
-  function showFailure(inDesign) {
-    const actions = inDesign && preset() ? [h('button', { type: 'button', class: 'btn', onclick: () => loadExample(preset().example) }, 'Abrir su ejemplo')] : [];
-    results.replaceChildren(inDesign
-      ? emptyState('error', 'El diseño no se puede evaluar', 'No compila con el chip y los pines de esta suite: comprueba que tenga los mismos puertos que pide el enunciado.', ...actions)
-      : emptyState('error', 'La suite no se puede ejecutar', 'Corrige el JSON de la izquierda y vuelve a intentarlo.'));
+  /** `errors`: los del diseño; si no hay ninguno, el problema es la suite. */
+  function showFailure(errors, tooBig) {
+    const pins = errors.some((d) => d.stage === 'pcf');
+    const fits = errors.some((d) => d.stage === 'pnr');
+    const actions = pins && preset() ? [h('button', { type: 'button', class: 'btn', onclick: () => loadExample(preset().example) }, 'Abrir su ejemplo')] : [];
+    if (pins) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'No encaja con los pines de esta suite: comprueba que tenga los mismos puertos que pide el enunciado.', ...actions));
+    else if (fits) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'No cabe en el chip con el que se evalúa: el motivo está en la lista de problemas.'));
+    else if (errors.length) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'El código tiene errores: corrígelos en el editor de Verilog y vuelve a evaluar.'));
+    else results.replaceChildren(emptyState('error', 'La suite no se puede ejecutar', tooBig ? 'La petición es demasiado grande: acorta la suite o el diseño.' : 'Corrige el JSON de la suite y vuelve a intentarlo.'));
   }
 
   function showResults() {

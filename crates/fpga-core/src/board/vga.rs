@@ -24,12 +24,13 @@ pub struct Vga {
     blank: bool,
     dirty: bool,
     pixel_writes: u64,
+    clears: u64,
 }
 
 impl Default for Vga {
     /// Negra y sin mostrar todavía: `dirty` empieza activo para que quien la dibuja borre la anterior.
     fn default() -> Self {
-        Vga { pixels: Box::new([0; VGA_PIXELS]), blank: true, dirty: true, pixel_writes: 0 }
+        Vga { pixels: Box::new([0; VGA_PIXELS]), blank: true, dirty: true, pixel_writes: 0, clears: 0 }
     }
 }
 
@@ -45,6 +46,11 @@ impl Vga {
     /// Escrituras de píxel desde la configuración, cambien o no el color. Los borrados no cuentan.
     pub fn pixel_writes(&self) -> u64 {
         self.pixel_writes
+    }
+    /// Número de versión de la imagen: cambia con cada escritura y con cada borrado que apaga algo. Dos lecturas con
+    /// el mismo valor son la misma imagen.
+    pub fn revision(&self) -> u64 {
+        self.pixel_writes + self.clears
     }
     /// La imagen ha cambiado desde el último [`take_dirty`](Self::take_dirty).
     pub fn is_dirty(&self) -> bool {
@@ -62,6 +68,7 @@ impl Vga {
                 self.pixels.fill(0);
                 self.blank = true;
                 self.dirty = true;
+                self.clears += 1;
             }
         } else if net(pins.we) {
             let word = |nets: &[NetId]| nets.iter().rev().fold(0usize, |w, &n| w << 1 | net(n) as usize);

@@ -22,7 +22,9 @@ use fpga_core::sim::Simulator;
 use fpga_core::workbench::Workbench;
 use fpga_core::{device, examples, softcore_asm, sta};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,12 +38,12 @@ pub const MAX_CYCLES: u64 = 100_000;
 const STEP_BUDGET: Duration = Duration::from_millis(1500);
 /// Ciclos máximos por petición `/api/sim/run-burst`.
 pub const MAX_BURST: u64 = 50_000;
-/// Tiempo máximo de simulación de una evaluación; las pruebas que no lleguen a terminar se suspenden.
-const GRADE_BUDGET: Duration = Duration::from_secs(15);
+/// Tiempo máximo de simulación de una evaluación. Si se agota no hay nota: dependería de la carga del servidor.
+const GRADE_BUDGET: Duration = Duration::from_secs(40);
 /// Con otras simulaciones en cola el turno se acorta para que todas las placas avancen, hasta este mínimo.
 const MIN_STEP_BUDGET: Duration = Duration::from_millis(50);
-/// Peticiones en cola a partir de las que se responde «servidor saturado». La de síntesis es por hueco.
-const SYNTH_QUEUE_PER_SLOT: usize = 16;
+/// Peticiones en cola a partir de las que se responde «servidor saturado». Las de síntesis y evaluación son por hueco.
+const QUEUE_PER_SLOT: usize = 16;
 const MAX_SIM_QUEUE: usize = 256;
 
 pub struct AppState {
@@ -49,6 +51,8 @@ pub struct AppState {
     pub(crate) bodies: Budget,
     /// Síntesis: hasta varios segundos de CPU cada una.
     synth: Pool,
+    /// Evaluaciones: hasta `GRADE_BUDGET`. Aparte, para que nunca dejen sin huecos a la síntesis.
+    grade: Pool,
     /// `/api/sim/step`: hasta `STEP_BUDGET`.
     step: Pool,
     /// Lo demás: milisegundos.
@@ -60,10 +64,12 @@ impl AppState {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         // Siempre queda un núcleo para las placas; el tope limita la memoria.
         let synths = cores.saturating_sub(1).clamp(1, 6);
+        let grades = (cores / 2).clamp(1, 4);
         AppState {
             sessions: Sessions::default(),
             bodies: Budget::default(),
-            synth: Pool::new(synths, synths * SYNTH_QUEUE_PER_SLOT),
+            synth: Pool::new(synths, synths * QUEUE_PER_SLOT),
+            grade: Pool::new(grades, grades * QUEUE_PER_SLOT),
             step: Pool::new(cores.clamp(2, 8), MAX_SIM_QUEUE),
             quick: Pool::new(4, MAX_SIM_QUEUE),
         }
@@ -103,6 +109,7 @@ impl From<FlowError> for ApiError {
         let mut err = Self::diagnostics("La síntesis ha fallado", &e.diagnostics);
         if let Some(u) = e.utilization {
             err.body["utilization"] = json!(u);
+            err.body["suggested_device"] = json!(e.suggested_device.map(|d| d.id));
         }
         err
     }
@@ -234,13 +241,33 @@ async fn list_examples() -> Json<Value> {
     Json(view::examples(examples::examples(), examples::programs()))
 }
 
+/// Declara una petición con sus campos y los de un grupo común, que se extrae con un método. Hace lo mismo que
+/// `#[serde(flatten)]`, que además guardaría en memoria, multiplicados por 40, los campos que nadie ha pedido.
+macro_rules! request {
+    (
+        $(#[$meta:meta])*
+        struct $name:ident { $($(#[$own_meta:meta])* $own:ident: $own_ty:ty,)* }
+        $get:ident -> $group:ident { $($(#[$field_meta:meta])* $field:ident: $ty:ty,)* }
+    ) => {
+        $(#[$meta])*
+        #[derive(Deserialize)]
+        struct $name {
+            $($(#[$own_meta])* $own: $own_ty,)*
+            $($(#[$field_meta])* $field: $ty,)*
+        }
+        impl $name {
+            fn $get(&mut self) -> $group {
+                $group { $($field: std::mem::take(&mut self.$field),)* }
+            }
+        }
+    };
+}
+
 /// Diseño que se compila y cómo: común a la síntesis y a la evaluación.
-#[derive(Deserialize)]
 struct DesignReq {
     source: String,
     /// `verilog`, `yosys` o ausente (autodetección).
     kind: Option<String>,
-    #[serde(default)]
     pcf: String,
     top: Option<String>,
     /// Usar los bloques DSP del chip (por defecto, sí).
@@ -251,6 +278,25 @@ struct DesignReq {
     target_freq_mhz: Option<f64>,
     /// Alternativa a `target_freq_mhz`: PLL virtual, `clk_in_mhz * mul / div`.
     pll: Option<sta::Pll>,
+}
+
+macro_rules! design_request {
+    ($($own:tt)*) => {
+        request! {
+            $($own)*
+            design -> DesignReq {
+                source: String,
+                kind: Option<String>,
+                #[serde(default)]
+                pcf: String,
+                top: Option<String>,
+                use_dsp: Option<bool>,
+                use_carry_chains: Option<bool>,
+                target_freq_mhz: Option<f64>,
+                pll: Option<sta::Pll>,
+            }
+        }
+    };
 }
 
 impl DesignReq {
@@ -284,23 +330,23 @@ fn find_device(id: &str) -> Result<&'static Device, ApiError> {
     device::device(id).ok_or_else(|| ApiError::bad(format!("Chip desconocido: '{}'", view::clip(id, 40))))
 }
 
-#[derive(Deserialize)]
-struct SynthReq {
-    #[serde(flatten)]
-    design: DesignReq,
-    device_id: Option<String>,
-    session: Option<String>,
-    /// Velocidad del puerto serie de la placa, 8 ciclos por bit por defecto.
-    uart_cycles_per_bit: Option<u32>,
-    /// Texto del cliente que se devuelve en el informe, para que sepa de qué fuente salió.
-    tag: Option<String>,
+design_request! {
+    struct SynthReq {
+        device_id: Option<String>,
+        session: Option<String>,
+        /// Velocidad del puerto serie de la placa, 8 ciclos por bit por defecto.
+        uart_cycles_per_bit: Option<u32>,
+        /// Texto del cliente que se devuelve en el informe, para que sepa de qué fuente salió.
+        tag: Option<String>,
+    }
 }
 
-async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq, MAX_BODY>) -> ApiResult {
+async fn synthesize(State(st): State<Shared>, Input(mut req, memory): Input<SynthReq, MAX_BODY>) -> ApiResult {
     let id = session_id(&req.session)?;
     let dev =
         req.device_id.as_deref().ok_or_else(|| ApiError::bad("Falta el campo `device_id`")).and_then(find_device)?;
-    let (kind, options) = (req.design.kind()?, req.design.options()?);
+    let d = req.design();
+    let (kind, options) = (d.kind()?, d.options()?);
     let cycles_per_bit = req.uart_cycles_per_bit.unwrap_or(uart::DEFAULT_CYCLES_PER_BIT);
     Uart::new(cycles_per_bit).map_err(|e| ApiError::bad(e.to_string()))?;
     let tag = req.tag.as_deref().map(|t| view::clip(t, 64));
@@ -308,7 +354,6 @@ async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq
     let job = move || {
         let _memory = memory;
         let started = Instant::now();
-        let d = &req.design;
         let compile = CompileRequest { source: &d.source, kind, pcf: &d.pcf, device: dev, top: d.top() };
         let mut compiled = flow::compile_with(compile, options)?;
         // El RTL ya no hace falta y puede ser mucho mayor que la netlist.
@@ -344,25 +389,37 @@ async fn grade_presets() -> Json<Value> {
     Json(json!({ "presets": list }))
 }
 
-#[derive(Deserialize)]
-struct GradeReq {
-    #[serde(flatten)]
-    design: DesignReq,
-    /// Por defecto, el chip que pida la suite.
-    device_id: Option<String>,
-    /// Suite como objeto JSON o como texto que lo contiene.
-    suite: Option<Value>,
-    /// Suite incluida, en lugar de `suite`.
-    preset: Option<String>,
+design_request! {
+    struct GradeReq {
+        /// Por defecto, el chip que pida la suite.
+        device_id: Option<String>,
+        /// Suite como objeto JSON o como texto que lo contiene.
+        suite: Option<Box<RawValue>>,
+        /// Suite incluida, en lugar de `suite`.
+        preset: Option<String>,
+    }
 }
 
-async fn grade(State(st): State<Shared>, Input(req, memory): Input<GradeReq, MAX_BODY>) -> ApiResult {
+/// Avisa al soltarse: el cliente se ha ido y nadie leerá el resultado.
+struct Gone(Arc<AtomicBool>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+async fn grade(State(st): State<Shared>, Input(mut req, memory): Input<GradeReq, MAX_BODY>) -> ApiResult {
     let device = req.device_id.as_deref().filter(|d| !d.is_empty()).map(find_device).transpose()?;
-    let (kind, options) = (req.design.kind()?, req.design.options()?);
+    let d = req.design();
+    let (kind, options) = (d.kind()?, d.options()?);
     let suite = match (&req.suite, req.preset.as_deref()) {
         (Some(_), Some(_)) => return Err(ApiError::bad("Indica 'suite' o 'preset', pero no los dos")),
-        (Some(Value::String(text)), None) => Suite::parse(text),
-        (Some(v), None) => Suite::from_value(v),
+        // El texto original, y no un `Value`, para que rijan los mismos límites y se vean los campos repetidos.
+        (Some(raw), None) => match serde_json::from_str::<String>(raw.get()) {
+            Ok(text) => Suite::parse(&text),
+            Err(_) => Suite::parse(raw.get()),
+        },
         (None, Some(id)) => match grader::preset(id) {
             Some(p) => Suite::parse(p.json),
             None => Err(format!("No hay ninguna suite llamada '{}'", view::clip(id, 40))),
@@ -370,21 +427,35 @@ async fn grade(State(st): State<Shared>, Input(req, memory): Input<GradeReq, MAX
         (None, None) => Err("Falta la suite: indica 'suite' o 'preset'".into()),
     };
     let suite = suite.map_err(ApiError::bad)?;
+    let gone = Gone(Arc::default());
+    let abandoned = gone.0.clone();
     let job = move || {
         let _memory = memory;
         let started = Instant::now();
-        let d = &req.design;
         let request = GradeRequest { source: &d.source, kind, pcf: &d.pcf, device, top: d.top(), options };
         let mut end = None;
         // El plazo es para simular: empieza a contar cuando ya está compilado.
-        let mut keep_going = || Instant::now() < *end.get_or_insert_with(|| Instant::now() + GRADE_BUDGET);
+        let mut expired = false;
+        let mut keep_going = || {
+            let end = *end.get_or_insert_with(|| Instant::now() + GRADE_BUDGET);
+            expired |= Instant::now() >= end || abandoned.load(Ordering::Relaxed);
+            !expired
+        };
         let report = grader::grade(&request, &suite, &mut keep_going)?;
+        if expired {
+            let msg = format!(
+                "La evaluación no ha terminado en {} s: no es una nota. Repite cuando el servidor esté menos cargado, \
+                 reduce los ciclos de la suite o usa la orden `fpga-studio grade`, que no tiene límite de tiempo",
+                GRADE_BUDGET.as_secs()
+            );
+            return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, msg));
+        }
         let mut v = serde_json::to_value(&report).map_err(|_| ApiError::internal())?;
         v["ok"] = json!(true);
         v["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
         Encoded::new(&v)
     };
-    st.synth.run(job).await?
+    st.grade.run(job).await?
 }
 
 #[derive(Deserialize)]
@@ -397,8 +468,6 @@ async fn report(State(st): State<Shared>, q: Result<Query<SessionQuery>, QueryRe
     Ok(Encoded(find_lab(&st, &q.session)?.report.clone()))
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
 struct ViewOpts {
     /// Muestras del visor de ondas que se devuelven (0..=1024).
     samples: Option<usize>,
@@ -406,10 +475,25 @@ struct ViewOpts {
     signals: Option<String>,
     /// Memoria cuyo contenido se incluye.
     bram: Option<String>,
-    /// Incluye la pantalla, con su imagen si ya no es la de tantas escrituras (`pixel_writes`).
+    /// Incluye la pantalla, con su imagen si ya no es la de esa revisión (`revision`).
     vga_since: Option<u64>,
     /// Incluye el puerto serie, con lo recibido a partir de ese byte.
     uart_since: Option<u64>,
+}
+
+macro_rules! view_request {
+    ($($own:tt)*) => {
+        request! {
+            $($own)*
+            view -> ViewOpts {
+                samples: Option<usize>,
+                signals: Option<String>,
+                bram: Option<String>,
+                vga_since: Option<u64>,
+                uart_since: Option<u64>,
+            }
+        }
+    };
 }
 
 impl ViewOpts {
@@ -423,7 +507,7 @@ impl ViewOpts {
         let mut v = view::state(bench, samples, signals.as_deref(), self.bram.as_deref());
         v["design"] = json!(design);
         if let Some(n) = self.vga_since {
-            v["vga"] = view::vga(bench, bench.vga().pixel_writes() != n);
+            v["vga"] = view::vga(bench, bench.vga().revision() != n);
         }
         if let Some(n) = self.uart_since {
             v["uart"] = view::uart(bench, n);
@@ -432,26 +516,30 @@ impl ViewOpts {
     }
 }
 
-#[derive(Deserialize)]
-struct BramReq {
-    session: Option<String>,
-    memory: String,
-    /// `mips`, `arm`, `rv32i` o `hex`. También se admite con el nombre `isa`.
-    #[serde(alias = "isa")]
-    mode: String,
-    source: String,
-    #[serde(flatten)]
-    view: ViewOpts,
+view_request! {
+    struct BramReq {
+        session: Option<String>,
+        memory: String,
+        /// `mips`, `arm`, `rv32i` o `hex`.
+        mode: Option<String>,
+        /// Otro nombre de `mode`.
+        isa: Option<String>,
+        source: String,
+    }
 }
 
-async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> ApiResult {
+async fn bram_load(State(st): State<Shared>, Input(mut req, _): Small<BramReq>) -> ApiResult {
+    let mode = match (req.mode.take(), req.isa.take()) {
+        (Some(_), Some(_)) => return Err(ApiError::bad("Indica 'mode' o 'isa', pero no los dos")),
+        (mode, isa) => mode.or(isa).ok_or_else(|| ApiError::bad("Falta el campo `mode`: mips, arm, rv32i o hex"))?,
+    };
     let lab = find_lab(&st, &req.session)?;
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         let (width, depth) = bench
             .memory_shape(&req.memory)
             .ok_or_else(|| ApiError::bad(format!("No existe la memoria '{}'", view::clip(&req.memory, 80))))?;
-        let isa = match req.mode.as_str() {
+        let isa = match mode.as_str() {
             "mips" => Some(softcore_asm::Isa::Mips),
             "arm" => Some(softcore_asm::Isa::Arm),
             "rv32i" => Some(softcore_asm::Isa::Rv32i),
@@ -489,31 +577,30 @@ async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> A
             "ok": true,
             "memory": req.memory,
             "words": view::program(isa.or(core), &program, width),
-            "state": req.view.state(lab.design, &bench),
+            "state": req.view().state(lab.design, &bench),
         }))
     };
     st.quick.run(job).await?
 }
 
-#[derive(Deserialize)]
-struct InputsReq {
-    session: Option<String>,
-    switches: Option<u16>,
-    buttons: Option<u8>,
-    reset: Option<bool>,
-    #[serde(flatten)]
-    view: ViewOpts,
+view_request! {
+    struct InputsReq {
+        session: Option<String>,
+        switches: Option<u16>,
+        buttons: Option<u8>,
+        reset: Option<bool>,
+    }
 }
 
-async fn sim_inputs(State(st): State<Shared>, Input(req, _): Small<InputsReq>) -> ApiResult {
+async fn sim_inputs(State(st): State<Shared>, Input(mut req, _): Small<InputsReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
     if req.buttons.is_some_and(|b| b > 31) {
         return Err(ApiError::bad("'buttons' solo tiene 5 bits (0..31)"));
     }
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         bench.set_inputs(req.switches, req.buttons, req.reset).map_err(|e| ApiError::bad(e.to_string()))?;
-        Encoded::new(&req.view.state(lab.design, &bench))
+        Encoded::new(&req.view().state(lab.design, &bench))
     };
     st.quick.run(job).await?
 }
@@ -522,26 +609,25 @@ fn one() -> u64 {
     1
 }
 
-#[derive(Deserialize)]
-struct StepReq {
-    session: Option<String>,
-    #[serde(default = "one")]
-    cycles: u64,
-    #[serde(flatten)]
-    view: ViewOpts,
+view_request! {
+    struct StepReq {
+        session: Option<String>,
+        #[serde(default = "one")]
+        cycles: u64,
+    }
 }
 
-async fn sim_step(State(st): State<Shared>, Input(req, _): Small<StepReq>) -> ApiResult {
+async fn sim_step(State(st): State<Shared>, Input(mut req, _): Small<StepReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
     if req.cycles == 0 || req.cycles > MAX_CYCLES {
         return Err(ApiError::bad(format!("'cycles' debe estar entre 1 y {MAX_CYCLES}")));
     }
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let st2 = st.clone();
     let job = move || {
         let end = Instant::now() + (STEP_BUDGET / (1 + st2.step.pressure())).max(MIN_STEP_BUDGET);
         let ran = bench.step(req.cycles, &mut || Instant::now() < end).map_err(|e| ApiError::bad(e.to_string()))?;
-        let mut v = req.view.state(lab.design, &bench);
+        let mut v = req.view().state(lab.design, &bench);
         v["cycles_run"] = json!(ran);
         Encoded::new(&v)
     };
@@ -552,24 +638,23 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Deserialize)]
-struct BurstReq {
-    session: Option<String>,
-    cycles: u64,
-    /// Sin grabar las ondas de cada ciclo.
-    #[serde(default = "yes")]
-    fast_mode: bool,
-    #[serde(flatten)]
-    view: ViewOpts,
+view_request! {
+    struct BurstReq {
+        session: Option<String>,
+        cycles: u64,
+        /// Sin grabar las ondas de cada ciclo.
+        #[serde(default = "yes")]
+        fast_mode: bool,
+    }
 }
 
 /// Avanza muchos ciclos de una vez y devuelve la placa entera: mandos, LED, pantalla y puerto serie.
-async fn run_burst(State(st): State<Shared>, Input(req, _): Small<BurstReq>) -> ApiResult {
+async fn run_burst(State(st): State<Shared>, Input(mut req, _): Small<BurstReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
     if req.cycles == 0 || req.cycles > MAX_BURST {
         return Err(ApiError::bad(format!("'cycles' debe estar entre 1 y {MAX_BURST}")));
     }
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let st2 = st.clone();
     let job = move || {
         let started = Instant::now();
@@ -578,14 +663,12 @@ async fn run_burst(State(st): State<Shared>, Input(req, _): Small<BurstReq>) -> 
             .run_burst(req.cycles, req.fast_mode, &mut || Instant::now() < end)
             .map_err(|e| ApiError::bad(e.to_string()))?;
         let elapsed = started.elapsed().as_micros() as u64;
-        // Quien no dice qué imagen tiene recibe la nueva si ha cambiado desde la ráfaga anterior.
-        let dirty = bench.take_vga_dirty();
-        let since = if dirty { None } else { Some(bench.vga().pixel_writes()) };
-        let view = ViewOpts {
-            vga_since: req.view.vga_since.or(since).or(Some(u64::MAX)),
-            uart_since: req.view.uart_since.or(Some(0)),
-            ..req.view
-        };
+        let mut view = req.view();
+        view.uart_since.get_or_insert(0);
+        if view.vga_since.is_none() {
+            // Quien no dice qué imagen tiene recibe la nueva si ha cambiado desde la última vez que no lo dijo.
+            view.vga_since = Some(if bench.take_vga_dirty() { u64::MAX } else { bench.vga().revision() });
+        }
         let mut v = view.state(lab.design, &bench);
         v["cycles_run"] = json!(ran);
         v["elapsed_us"] = json!(elapsed);
@@ -605,7 +688,7 @@ struct PeripheralsQuery {
 async fn board_vga(State(st): State<Shared>, q: Result<Query<SessionQuery>, QueryRejection>) -> ApiResult {
     let Query(q) = q?;
     let lab = find_lab(&st, &q.session)?;
-    let bench = lab.bench.clone().lock_owned().await;
+    let bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         let mut v = view::vga(&bench, true);
         (v["ok"], v["design"], v["cycle"]) = (json!(true), json!(lab.design), json!(bench.sim().cycle()));
@@ -617,7 +700,7 @@ async fn board_vga(State(st): State<Shared>, q: Result<Query<SessionQuery>, Quer
 async fn board_uart(State(st): State<Shared>, q: Result<Query<PeripheralsQuery>, QueryRejection>) -> ApiResult {
     let Query(q) = q?;
     let lab = find_lab(&st, &q.session)?;
-    let bench = lab.bench.clone().lock_owned().await;
+    let bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         let mut v = view::uart(&bench, q.uart_since);
         (v["ok"], v["design"]) = (json!(true), json!(lab.design));
@@ -648,14 +731,16 @@ async fn uart_send(State(st): State<Shared>, Input(req, _): Small<UartReq>) -> A
     if bytes.is_empty() && req.uart_cycles_per_bit.is_none() {
         return Err(ApiError::bad("No hay nada que enviar: indica 'text' o 'bytes'"));
     }
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         let bad = |e: uart::UartError| ApiError::bad(e.to_string());
+        let before = bench.uart_cycles_per_bit();
         if let Some(n) = req.uart_cycles_per_bit {
             bench.set_uart_cycles_per_bit(n).map_err(bad)?;
         }
         if !bytes.is_empty() {
-            bench.uart_send(&bytes).map_err(bad)?;
+            // Una petición rechazada no cambia nada.
+            bench.uart_send(&bytes).or_else(|e| bench.set_uart_cycles_per_bit(before).and(Err(e))).map_err(bad)?;
         }
         let mut v = view::uart(&bench, req.uart_since);
         (v["ok"], v["design"], v["queued"]) = (json!(true), json!(lab.design), json!(bytes.len()));
@@ -664,44 +749,33 @@ async fn uart_send(State(st): State<Shared>, Input(req, _): Small<UartReq>) -> A
     st.quick.run(job).await?
 }
 
-#[derive(Deserialize)]
-struct ResetReq {
-    session: Option<String>,
-    #[serde(flatten)]
-    view: ViewOpts,
+view_request! {
+    struct ResetReq {
+        session: Option<String>,
+    }
 }
 
-async fn sim_reset(State(st): State<Shared>, Input(req, _): Small<ResetReq>) -> ApiResult {
+async fn sim_reset(State(st): State<Shared>, Input(mut req, _): Small<ResetReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
-    let mut bench = lab.bench.clone().lock_owned().await;
+    let mut bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || {
         bench.reset().map_err(|e| ApiError::bad(e.to_string()))?;
-        Encoded::new(&req.view.state(lab.design, &bench))
+        Encoded::new(&req.view().state(lab.design, &bench))
     };
     st.quick.run(job).await?
 }
 
-#[derive(Deserialize)]
-struct StateQuery {
-    session: Option<String>,
-    samples: Option<usize>,
-    signals: Option<String>,
-    bram: Option<String>,
-    vga_since: Option<u64>,
-    uart_since: Option<u64>,
+view_request! {
+    struct StateQuery {
+        session: Option<String>,
+    }
 }
 
 async fn sim_state(State(st): State<Shared>, q: Result<Query<StateQuery>, QueryRejection>) -> ApiResult {
-    let Query(q) = q?;
+    let Query(mut q) = q?;
     let lab = find_lab(&st, &q.session)?;
-    let view = ViewOpts {
-        samples: q.samples,
-        signals: q.signals,
-        bram: q.bram,
-        vga_since: q.vga_since,
-        uart_since: q.uart_since,
-    };
-    let bench = lab.bench.clone().lock_owned().await;
+    let view = q.view();
+    let bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     st.quick.run(move || Encoded::new(&view.state(lab.design, &bench))).await?
 }
 
@@ -711,7 +785,7 @@ async fn sim_vcd(
 ) -> Result<Response, ApiError> {
     let Query(q) = q?;
     let lab = find_lab(&st, &q.session)?;
-    let bench = lab.bench.clone().lock_owned().await;
+    let bench = lab.lock().await.ok_or_else(ApiError::busy)?;
     let job = move || (bench.compiled().netlist.name.clone(), bench.vcd());
     let (name, text) = st.quick.run(job).await?;
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();

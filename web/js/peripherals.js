@@ -107,7 +107,7 @@ export function vgaScreen() {
   showRate();
   return {
     node,
-    /** Escrituras de la imagen que ya se ve. */
+    /** Revisión de la imagen que ya se ve. */
     get since() {
       return writes ?? Number.MAX_SAFE_INTEGER;
     },
@@ -120,7 +120,7 @@ export function vgaScreen() {
     },
     receive(vga) {
       if (!vga.rgb) return;
-      writes = vga.pixel_writes;
+      writes = vga.revision;
       pixels = decode(vga.rgb);
       draw();
       inspect();

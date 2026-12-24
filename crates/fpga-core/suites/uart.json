@@ -1,6 +1,6 @@
 {
   "name": "Eco serie en mayúsculas",
-  "description": "Receptor y transmisor UART 8N1 a 8 ciclos por bit. LED[7:0] muestra el último byte y LED[15:8] cuántos se han recibido.",
+  "description": "Receptor y transmisor UART 8N1 a 8 ciclos por bit. LED[7:0] muestra el último byte y LED[15:8] cuántos se han recibido; el visualizador (SEG_VAL), el último byte recibido y el último enviado.",
   "device": "tiny256",
   "pcf": "set_io clk CLK\nset_io rst RST\nset_io uart_rx UART_RX\nset_io uart_tx UART_TX\nset_io led[15:0] LED[15:0]\nset_io seg_val[15:0] SEG_VAL[15:0]\n",
   "uart_cycles_per_bit": 8,
@@ -16,7 +16,7 @@
       ]
     },
     {
-      "name": "Eco de un byte en mayúsculas", "points": 3,
+      "name": "Eco de un byte en mayúsculas", "points": 2,
       "steps": [
         { "reset": true },
         { "uart_rx_text": "a", "cycles": 200, "expect_led": "0x0161", "expect_seg": "0x6141", "expect_uart_tx_contains": "A" }
@@ -26,14 +26,14 @@
       "name": "Solo cambian las letras minúsculas", "points": 3,
       "steps": [
         { "reset": true },
-        { "uart_rx_text": "@Az`{0~ñ", "cycles": 1000, "expect_uart_tx_contains": "@AZ`{0~ñ" }
+        { "uart_rx_text": "@Az`{0~ñ€", "cycles": 1300, "expect_uart_tx_contains": "@AZ`{0~ñ€" }
       ]
     },
     {
-      "name": "Texto seguido, sin huecos entre bytes", "points": 3,
+      "name": "Texto seguido, sin huecos entre bytes", "points": 2,
       "steps": [
         { "reset": true },
-        { "uart_rx_text": "Hola, FPGA! El eco devuelve cada letra en mayusculas.\r\n", "cycles": 4800, "expect_led": "0x370A", "expect_uart_tx_contains": "HOLA, FPGA! EL ECO DEVUELVE CADA LETRA EN MAYUSCULAS.\r\n" }
+        { "uart_rx_text": "Hola, FPGA! El eco devuelve cada letra en mayusculas, tambien la ultima.\r\n", "cycles": 6200, "expect_led": "0x4A0A", "expect_uart_tx_contains": "HOLA, FPGA! EL ECO DEVUELVE CADA LETRA EN MAYUSCULAS, TAMBIEN LA ULTIMA.\r\n" }
       ]
     },
     {
@@ -42,6 +42,15 @@
         { "reset": true },
         { "uart_rx_text": "uno", "cycles": 500, "expect_uart_tx_contains": "UNO" },
         { "uart_rx_text": "dos", "cycles": 500, "expect_uart_tx_contains": "UNODOS", "expect_led_mask": "0xFF00", "expect_led": "0x0600" }
+      ]
+    },
+    {
+      "name": "El reset lo borra todo", "points": 2,
+      "steps": [
+        { "reset": true },
+        { "uart_rx_text": "abc", "cycles": 400, "expect_led": "0x0363" },
+        { "reset": true, "expect_led": 0, "expect_seg": 0 },
+        { "uart_rx_text": "d", "cycles": 200, "expect_led": "0x0164", "expect_uart_tx_contains": "ABCD" }
       ]
     }
   ]

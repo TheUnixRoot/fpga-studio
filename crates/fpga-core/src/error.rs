@@ -94,13 +94,37 @@ impl fmt::Display for Diagnostic {
 /// Resultado con lista de diagnósticos en caso de error (siempre al menos uno de severidad `Error`).
 pub type DResult<T> = Result<T, Vec<Diagnostic>>;
 
+/// Errores de sintaxis de `serde_json`.
+fn json_syntax(m: &str) -> Option<&'static str> {
+    Some(match m {
+        _ if m.starts_with("EOF while parsing") => {
+            "el texto termina antes de tiempo: falta cerrar una lista, un objeto o unas comillas"
+        }
+        _ if m.starts_with("control character") => "falta cerrar las comillas: un texto no puede ocupar varias líneas",
+        "expected `:`" => "falta ':' detrás del nombre del campo",
+        "expected `,` or `]`" => "falta una coma o el corchete de cierre ']'",
+        "expected `,` or `}`" => "falta una coma o la llave de cierre '}'; los números en 0x o 0b van entre comillas",
+        "expected value" | "expected ident" => "valor no reconocido: los textos van entre comillas dobles",
+        "key must be a string" => "los nombres de los campos van entre comillas dobles",
+        "invalid number" | "number out of range" => "número no válido; en 0x o 0b, entre comillas",
+        "trailing comma" => "sobra la última coma",
+        "trailing characters" => "sobra texto detrás del final",
+        "recursion limit exceeded" => "hay demasiadas listas u objetos unos dentro de otros",
+        "invalid escape" | "invalid unicode code point" => "secuencia con '\\' no válida",
+        "lone leading surrogate in hex escape" | "unexpected end of hex escape" => "secuencia '\\u' incompleta",
+        _ => return None,
+    })
+}
+
 /// Traduce los mensajes de `serde` (en inglés) que puede provocar una petición mal construida.
 pub fn translate_serde(message: &str) -> String {
     let m = message.rsplit_once(" at line ").map_or(message, |(m, _)| m);
+    if let Some(es) = json_syntax(m) {
+        return es.into();
+    }
     let mut m = m.chars().take(200).collect::<String>();
     for (en, es) in [
         ("missing field", "falta el campo"),
-        ("trailing comma", "sobra la última coma"),
         ("duplicate field", "campo repetido"),
         ("invalid type:", "tipo incorrecto:"),
         ("invalid value:", "valor incorrecto:"),
@@ -159,6 +183,12 @@ mod tests {
             ),
             ("unknown variant `z`, expected one of `a`, `b`", "valor desconocido: `z`, se esperaba `a`, `b`"),
             ("missing field `source`", "falta el campo `source`"),
+            ("trailing comma at line 2 column 28", "sobra la última coma"),
+            (
+                "EOF while parsing a list at line 1 column 10",
+                "el texto termina antes de tiempo: falta cerrar una lista, un objeto o unas comillas",
+            ),
+            ("key must be a string at line 1 column 2", "los nombres de los campos van entre comillas dobles"),
             ("samples: invalid digit found in string", "samples: no es un número entero válido"),
         ] {
             assert_eq!(translate_serde(en), es);

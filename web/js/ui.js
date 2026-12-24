@@ -110,6 +110,8 @@ const short = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 });
 export const number = (n) => short.format(n);
 /** Con su signo siempre a la vista. */
 export const signed = (n, digits) => `${n < 0 ? '−' : '+'}${decimal(Math.abs(n), digits)}`;
+/** Holgura en ns; con más decimales si redondeada parecería cero. */
+export const slackNs = (n, digits) => `${signed(n, n !== 0 && Math.abs(n) < 0.5 * 10 ** -digits ? 4 : digits)} ns`;
 export const percent = (n) => `${n > 0 && n < 1 ? '<1' : Math.round(n)} %`;
 
 export function announce(text) {

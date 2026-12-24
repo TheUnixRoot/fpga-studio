@@ -244,3 +244,118 @@ async fn programs_load_by_either_name() {
         assert_eq!((&v["board"]["leds"], &v["softcore"]["isa"]), (&json!(77), &json!("rv32i")));
     }
 }
+
+#[tokio::test]
+async fn a_cleared_screen_reaches_the_client() {
+    let app = fpga_server::api::router();
+    let source = "module t(input clk, output [5:0] vga_x, output [5:0] vga_y, output [11:0] vga_rgb, output vga_we,
+        output vga_clear); reg [15:0] c = 0; always @(posedge clk) c <= c + 1;
+        assign vga_x = c[5:0]; assign vga_y = c[11:6]; assign vga_rgb = 12'hF80;
+        assign vga_we = c < 100; assign vga_clear = c == 200; endmodule";
+    let compile = || post(&app, "/api/synthesize", json!({ "source": source, "device_id": "edu1k" }));
+    let lit = |v: &Value| decode(&v["rgb"]).iter().filter(|&&b| b != 0).count();
+    assert_eq!(compile().await.0, StatusCode::OK);
+    let v = ok(&app, "/api/sim/run-burst", json!({ "cycles": 150, "vga_since": 0 })).await;
+    assert!(lit(&v["vga"]) > 0);
+    let seen = v["vga"]["revision"].clone();
+    let v = ok(&app, "/api/sim/run-burst", json!({ "cycles": 100, "vga_since": seen })).await;
+    assert_eq!((&v["vga"]["dirty"], &v["vga"]["pixel_writes"]), (&json!(true), &json!(100)));
+    assert_eq!(lit(&v["vga"]), 0);
+    // La ráfaga anterior no gasta la novedad para quien no lleva la cuenta.
+    let v = ok(&app, "/api/sim/run-burst", json!({ "cycles": 1 })).await;
+    assert_eq!((&v["vga"]["dirty"], lit(&v["vga"])), (&json!(true), 0));
+    let v = ok(&app, "/api/sim/run-burst", json!({ "cycles": 1 })).await;
+    assert_eq!((&v["vga"]["dirty"], &v["vga"]["rgb"]), (&json!(false), &Value::Null));
+}
+
+#[tokio::test]
+async fn a_suite_has_the_same_limits_as_an_object_and_as_text() {
+    let app = fpga_server::api::router();
+    let grade = |suite: String| {
+        let body = json!({ "source": example("01_alu_8bit").expect("ejemplo").verilog }).to_string();
+        let body = format!("{},\"suite\":{suite}}}", &body[..body.len() - 1]);
+        let app = &app;
+        async move {
+            let (s, v) = post_raw(app, "/api/grade", body).await;
+            (s, v["error"].as_str().unwrap_or_default().to_string())
+        }
+    };
+    let quoted = |s: &str| json!(s).to_string();
+    let pixel = r#"{"x":0,"y":0,"rgb":0}"#;
+    let pixels = |n: usize| format!(r#"{{"tests":[{{"expect_vga_pixel":[{}]}}]}}"#, vec![pixel; n].join(","));
+    for (suite, want) in [
+        (pixels(100_000), "512 KB"),
+        (pixels(20_001), "comprobaciones"),
+        (r#"{"max_lut4":1,"max_lut4":500}"#.into(), "campo repetido 'max_lut4'"),
+        (r#"{"tests":[{"expect_led":1,"expect_led":0}]}"#.into(), "campo repetido 'expect_led'"),
+    ] {
+        for form in [suite.clone(), quoted(&suite)] {
+            let (s, error) = grade(form).await;
+            assert!(s == StatusCode::BAD_REQUEST && error.contains(want), "{s} {error}");
+        }
+    }
+    let (s, error) = grade(r#""""#.into()).await;
+    assert!(s == StatusCode::BAD_REQUEST && error.contains("está vacía"), "{error}");
+    assert_eq!(grade(r#"{ "max_lut4": 500 }"#.into()).await.0, StatusCode::OK);
+    assert!(grade("null".into()).await.1.contains("Falta la suite"));
+}
+
+#[tokio::test]
+async fn a_rejected_uart_request_changes_nothing() {
+    let app = fpga_server::api::router();
+    let e = json!({ "uart_cycles_per_bit": 100 });
+    ok(&app, "/api/synthesize", design("08_uart_echo_fsm", e)).await;
+    let big = json!({ "uart_cycles_per_bit": 7, "text": "x".repeat(65_537) });
+    let (s, v) = post(&app, "/api/board/uart/send", big).await;
+    assert!(s == StatusCode::BAD_REQUEST && v["error"].as_str().is_some_and(|e| e.contains("divide")), "{v}");
+    let (_, v) = get(&app, "/api/board/uart").await;
+    assert_eq!((&v["cycles_per_bit"], &v["pending"]), (&json!(100), &json!(0)));
+    ok(&app, "/api/board/uart/send", json!({ "uart_cycles_per_bit": 7, "text": "x" })).await;
+    assert_eq!(get(&app, "/api/board/uart").await.1["cycles_per_bit"], 7);
+}
+
+#[tokio::test]
+async fn the_program_language_has_a_single_name() {
+    let app = fpga_server::api::router();
+    ok(&app, "/api/synthesize", design("10_mini_rv32i", json!({}))).await;
+    let load = |extra: Value| {
+        let mut v = json!({ "memory": "imem", "source": "nop" });
+        v.as_object_mut().expect("objeto").extend(extra.as_object().expect("objeto").clone());
+        post(&app, "/api/bram/load", v)
+    };
+    let (s, v) = load(json!({ "mode": "rv32i", "isa": "rv32i" })).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("Indica 'mode' o 'isa', pero no los dos")));
+    assert_eq!(load(json!({})).await.0, StatusCode::BAD_REQUEST);
+    for name in ["mode", "isa"] {
+        let (s, v) = load(json!({ name: "rv32i" })).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+}
+
+#[tokio::test]
+async fn an_overflow_names_the_chip_that_fits() {
+    let app = fpga_server::api::router();
+    let (s, v) = post(&app, "/api/synthesize", {
+        let mut d = design("09_mini_systolic_2x2", json!({}));
+        d["device_id"] = json!("tiny256");
+        d
+    })
+    .await;
+    assert_eq!((s, &v["suggested_device"]), (StatusCode::BAD_REQUEST, &json!("edu1k")), "{v}");
+}
+
+#[tokio::test]
+async fn unknown_fields_are_ignored_and_repeated_ones_rejected() {
+    let app = fpga_server::api::router();
+    let v = ok(&app, "/api/synthesize", design("01_alu_8bit", json!({ "foo": [[0], { "a": 1 }] }))).await;
+    assert_eq!(v["ok"], true);
+    for (uri, body) in [
+        ("/api/sim/step", r#"{"cycles":1,"samples":3,"samples":4}"#),
+        ("/api/synthesize", r#"{"source":"x","source":"y","device_id":"edu1k"}"#),
+    ] {
+        let (s, v) = post_raw(&app, uri, body.into()).await;
+        assert!(s == StatusCode::BAD_REQUEST && v["error"].as_str().is_some_and(|e| e.contains("repetido")), "{v}");
+    }
+    let (s, v) = post_raw(&app, "/api/sim/step", r#"{"cycles":1,"samples":null,"foo":[1]}"#.into()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}

@@ -442,8 +442,9 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
             Isa::Mips | Isa::Arm => 1,
         };
         if count + size > max_words {
+            // Las etiquetas que quedan sin leer parecerían no estar definidas: no se sigue.
             diags.push(too_long(max_words, line, first.col));
-            break;
+            return Err(diags);
         }
         if diags.len() >= MAX_DIAGS {
             break;

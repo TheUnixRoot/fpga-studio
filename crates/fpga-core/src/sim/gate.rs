@@ -156,7 +156,7 @@ pub struct GateSim {
 
 impl GateSim {
     /// Valida la netlist y la deja en el estado de encendido con todas las entradas a 0.
-    /// `clock_ports = None` detecta los relojes con [`netlist_clock_ports`].
+    /// `clock_ports = None` detecta los relojes con [`netlist_clock_ports`]. Se admite un bit de un puerto: `clk[0]`.
     pub fn new(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<GateSim, SimError> {
         let c = compile(netlist, clock_ports)?;
         let image: Vec<Vec<u32>> = c
@@ -640,10 +640,16 @@ fn compile(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<Comp
     let clock_ports = clock_ports.map_or_else(|| clock_ports_of(nl, &drivers), <[String]>::to_vec);
     let mut clock_inputs = Vec::new();
     for name in &clock_ports {
-        match inputs.get(name).map(|&p| nl.ports[p].nets.as_slice()) {
-            Some(&[net]) => clock_inputs.push(net),
-            _ => return Err(SimError::NotAClock(name.clone())),
-        }
+        // Un bit de un puerto se escribe `nombre[i]`.
+        let bit = || {
+            let (port, bit) = name.strip_suffix(']')?.rsplit_once('[')?;
+            nl.ports[*inputs.get(port)?].nets.get(bit.parse::<usize>().ok()?).copied()
+        };
+        let net = match inputs.get(name) {
+            Some(&p) => nl.ports[p].nets.first().copied().filter(|_| nl.ports[p].nets.len() == 1),
+            None => bit(),
+        };
+        clock_inputs.push(net.ok_or_else(|| SimError::NotAClock(name.clone()))?);
     }
     Ok(Compiled {
         cells,
