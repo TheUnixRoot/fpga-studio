@@ -590,7 +590,7 @@ pub fn analyze_with(
         path: Vec::new(),
         segments: Vec::new(),
         critical_reg2reg_ns: reg2reg.is_finite().then_some(reg2reg),
-        fmax_reg2reg_mhz: reg2reg.is_finite().then(|| 1000.0 / reg2reg),
+        fmax_reg2reg_mhz: reg2reg.is_finite().then_some(1000.0 / reg2reg),
         endpoints: ends.len(),
         worst_endpoints: Vec::new(),
         target_freq_mhz: target_mhz,

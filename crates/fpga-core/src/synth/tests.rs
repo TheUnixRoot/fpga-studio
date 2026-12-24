@@ -632,8 +632,8 @@ fn random_design(seed: u64) -> Design {
     if g.rng.chance(50) {
         let (w, depth) = (1 + g.rng.below(8) as u32, 2 + g.rng.below(9) as u32);
         let m = b.mem("m", w, depth);
-        for a in 0..depth as usize {
-            b.0.memories[m].init[a] = g.rng.below(1 << w);
+        for word in &mut b.0.memories[m].init[..depth as usize] {
+            *word = g.rng.below(1 << w);
         }
         g.mems.push((m, w, depth));
     }

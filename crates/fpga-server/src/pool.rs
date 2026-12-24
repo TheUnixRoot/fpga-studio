@@ -125,7 +125,7 @@ mod tests {
     #[tokio::test]
     async fn queue_is_bounded_and_survives_panics() {
         let pool = Arc::new(Pool::new(1, 1));
-        assert_eq!(pool.run(|| panic!("prueba")).await as Result<(), _>, Err(PoolError::Crashed));
+        assert_eq!(pool.run::<()>(|| panic!("prueba")).await, Err(PoolError::Crashed));
         let busy = {
             let pool = pool.clone();
             tokio::spawn(async move { pool.run(|| std::thread::sleep(Duration::from_millis(150))).await })
