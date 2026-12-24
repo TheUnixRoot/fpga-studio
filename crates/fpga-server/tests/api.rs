@@ -49,7 +49,7 @@ async fn catalogue_and_static_files() {
     let luts: Vec<_> = v["devices"].as_array().expect("chips").iter().map(|d| d["lut4"].as_u64()).collect();
     assert_eq!(luts, [Some(256), Some(1024), Some(4096)]);
     let (_, v) = get(&app, "/api/examples").await;
-    assert_eq!(v["examples"].as_array().map(Vec::len), Some(7));
+    assert_eq!(v["examples"].as_array().map(Vec::len), Some(10));
     assert_eq!(v["programs"].as_array().map(Vec::len), Some(6));
 
     let page = Request::get("/").body(Body::empty()).expect("petición");

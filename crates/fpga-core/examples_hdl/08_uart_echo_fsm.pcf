@@ -1,0 +1,7 @@
+# Eco serie: 8 datos, sin paridad, 1 bit de parada; 8 ciclos de reloj por bit
+set_io clk CLK
+set_io rst RST
+set_io uart_rx UART_RX
+set_io uart_tx UART_TX
+set_io led[15:0] LED[15:0]
+set_io seg_val[15:0] SEG_VAL[15:0]
