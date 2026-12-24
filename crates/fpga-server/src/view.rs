@@ -223,8 +223,15 @@ pub fn state(w: &Workbench, samples: usize, signals: Option<&[usize]>, memory: O
 
 fn memory_view(w: &Workbench, name: &str) -> Option<Value> {
     let (width, depth) = w.memory_shape(name)?;
-    let words: Vec<String> = w.sim().read_memory(name)?.into_iter().map(|x| hex(x, width)).collect();
-    Some(json!({ "name": name, "width": width, "depth": depth, "words": words }))
+    let words = w.sim().read_memory(name)?;
+    let text: Vec<String> = words.iter().map(|&x| hex(x, width)).collect();
+    let mut v = json!({ "name": name, "width": width, "depth": depth, "words": text });
+    // La memoria de programa de un procesador se acompaña de su desensamblado.
+    if let Some(s) = w.compiled().softcore.as_ref().filter(|s| s.imem == name) {
+        v["asm"] =
+            words.iter().enumerate().map(|(i, &x)| Value::from(disassemble(s.isa, x as u32, i as u32 * 4))).collect();
+    }
+    Some(v)
 }
 
 /// Listado de un programa ensamblado.

@@ -1,0 +1,26 @@
+.wv { flex: 1; min-height: 0; display: grid; grid-template-columns: 316px minmax(0, 1fr); grid-template-rows: 26px minmax(0, 1fr) auto; }
+.wv-head { display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 32px; font-size: 11.5px; color: var(--tx2); background: var(--bg1); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.wv-ruler { display: block; height: 26px; cursor: ew-resize; background: var(--bg1); border-bottom: 1px solid var(--line); touch-action: none; }
+.wv-body { grid-column: 1 / 3; min-height: 0; overflow-x: hidden; overflow-y: auto; display: grid; grid-template-columns: 316px minmax(0, 1fr); align-items: start; scrollbar-gutter: auto; }
+.wv-list { border-right: 1px solid var(--line); background: var(--bg1); min-height: 100%; }
+.wv-list li { display: grid; grid-template-columns: 14px minmax(0, 1fr) 56px 92px; align-items: center; gap: 8px; height: 26px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--line-soft); }
+.wv-list li:hover { background: var(--bg2); }
+.wv-list li.off { color: var(--tx3); }
+.wv-list .value { text-align: right; }
+.wv-list .wv-none { display: block; line-height: 26px; color: var(--tx3); font-size: 12px; }
+.wv-format { appearance: none; height: 20px; padding: 0 6px; text-align: right; font-size: 11px; border-color: transparent; background: transparent; color: var(--tx2); }
+.wv-list li:hover .wv-format, .wv-format:focus { border-color: var(--line); background: var(--bg0); }
+.wv-canvas { position: sticky; top: 0; display: block; width: 100%; cursor: crosshair; touch-action: none; }
+.wv-canvas:focus-visible { outline-offset: -2px; }
+.wv-corner { background: var(--bg1); border-right: 1px solid var(--line); }
+.wv-pan { overflow-x: auto; overflow-y: hidden; }
+.wv-pan > div { height: 1px; }
+.wv-readout { color: #dcb877; }
+.wv-note { flex: none; padding: 5px 12px; font-size: 11.5px; color: var(--tx3); border-top: 1px solid var(--line); background: var(--bg1); }
+.toolbar input[type="search"] { width: 130px; }
+
+@media (max-width: 640px) {
+  .wv, .wv-body { grid-template-columns: 190px minmax(0, 1fr); }
+  .wv-list li { grid-template-columns: 14px minmax(0, 1fr) 62px; }
+  .wv-list li > :nth-child(3) { display: none; }
+}

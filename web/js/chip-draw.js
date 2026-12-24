@@ -1,0 +1,349 @@
+// Dibujo del chip. Unidades del mundo: 1 = un tile; `view = { k, ox, oy }` pasa a píxeles.
+//
+// Cada tile tiene el bloque en su esquina superior izquierda y deja a la derecha y debajo el canal de
+// rutado, así que las conexiones entre vecinos discurren entre bloques, como en una FPGA real.
+
+import { BRAM_ROWS, ranges } from './chip-model.js';
+
+const EDGE = 0.07;
+const BODY = 0.62;
+const CHANNEL = 0.88;
+const LANES = 9;
+const DETAIL = 17;
+
+export const OCCUPANCY = ['#171d26', '#1f3350', '#2a4d7d', '#3a6fb3', '#5b9ae8'];
+export const CONGESTION = ['#33291a', '#5f4819', '#91691d', '#c69129', '#ffd27a'];
+const CRITICAL = '#ff3b3b';
+const ACCENT = '#3ec1d3';
+
+const offset = (lane) => (((lane * 5) % LANES) / (LANES - 1) - 0.5) * 0.26;
+const mono = (px) => `${px}px "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+
+/** Centro del hueco `slot` (0..3) de un CLB. */
+const slotCentre = (x, y, slot) => [x + EDGE + BODY * (slot & 1 ? 0.75 : 0.25), y + EDGE + BODY * (slot & 2 ? 0.75 : 0.25)];
+
+export class ChipPainter {
+  constructor(model) {
+    this.model = model;
+    const { pads } = model.device;
+    const shared = new Set(pads.filter((p) => p.slot > 0).map((p) => model.key(p.x, p.y)));
+    const used = new Map(model.plan.ios.map((io) => [io.pad, io]));
+    this.pads = pads.map((p) => ({ ...p, io: used.get(p.index), ...this.padShape(p, shared.has(model.key(p.x, p.y))) }));
+    this.badges = this.groupSteps();
+  }
+
+  padShape(p, shared) {
+    const { height } = this.model.device;
+    const shift = shared ? (p.slot === 0 ? -0.21 : 0.21) : 0;
+    const vertical = p.y === 0 || p.y === height - 1;
+    const [cx, cy] = [p.x + EDGE + BODY / 2 + (vertical ? shift : 0), p.y + EDGE + BODY / 2 + (vertical ? 0 : shift)];
+    const side = vertical ? (p.y === 0 ? 'top' : 'bottom') : p.x === 0 ? 'left' : 'right';
+    return { cx, cy, w: vertical ? 0.3 : 0.56, h: vertical ? 0.56 : 0.3, side };
+  }
+
+  /** Pasos del camino crítico agrupados por posición, para numerarlos sin solaparse. */
+  groupSteps() {
+    const groups = new Map();
+    this.model.steps.forEach((s, i) => {
+      const key = this.model.key(s.x, s.y);
+      if (!groups.has(key)) groups.set(key, { x: s.x, y: s.y, steps: [] });
+      groups.get(key).steps.push(i + 1);
+    });
+    return [...groups.values()];
+  }
+
+  stepCentre(s) {
+    if (s.kind === 'BRAM') return [s.x + EDGE + BODY / 2, s.y + EDGE + BODY / 2];
+    if (s.kind !== 'IO') return slotCentre(s.x, s.y, s.slot);
+    const pad = this.pads.find((p) => p.x === s.x && p.y === s.y && p.slot === s.slot);
+    return pad ? [pad.cx, pad.cy] : [s.x + 0.5, s.y + 0.5];
+  }
+
+  begin(ctx, view) {
+    this.ctx = ctx;
+    this.view = view;
+    this.px = (x) => x * view.k + view.ox;
+    this.py = (y) => y * view.k + view.oy;
+  }
+
+  rect(x, y, w, h, fill, stroke, lineWidth = 1) {
+    const { ctx, view: { k } } = this;
+    const [a, b] = [Math.round(this.px(x)), Math.round(this.py(y))];
+    const [c, d] = [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(a, b, c, d);
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth;
+      ctx.strokeRect(a + 0.5, b + 0.5, c - 1, d - 1);
+    }
+  }
+
+  // ------------------------------------------------------------------ Capa estática
+
+  drawBase(ctx, view, { routes, congestion }) {
+    this.begin(ctx, view);
+    const { device, plan } = this.model;
+    this.rect(-0.12, -0.12, device.width + 0.24, device.height + 0.24, '#0f141b', '#30363d');
+    if (congestion) this.drawCongestion(plan.congestion);
+    if (routes) {
+      ctx.strokeStyle = congestion ? '#8fa3b84d' : view.k > DETAIL ? '#7f95ad8c' : '#7f95ad59';
+      ctx.lineWidth = Math.max(0.5, Math.min(1.2, view.k / 36));
+      ctx.beginPath();
+      for (const r of this.model.routes.values()) this.trace(r.segments, offset(r.lane));
+      ctx.stroke();
+    }
+    this.drawBlocks();
+    this.drawPads();
+  }
+
+  drawBlocks() {
+    const { model, ctx, view: { k } } = this;
+    const { device, plan } = model;
+    for (let y = 1; y < device.height - 1; y++) {
+      for (let x = 1; x < device.width - 1; x++) {
+        if (model.kind(x, y) !== 'clb') continue;
+        const t = model.at(x, y);
+        this.rect(x + EDGE, y + EDGE, BODY, BODY, OCCUPANCY[t.luts.length], t.luts.length + t.dffs.length ? '#0a0e13' : '#28313c');
+        if (k < DETAIL) continue;
+        for (const i of t.luts) this.slot(plan.luts[i], '#ffffff2b');
+        for (const i of t.dffs) {
+          const [cx, cy] = slotCentre(x, y, plan.dffs[i].slot);
+          this.rect(cx + 0.02, cy + 0.02, 0.1, 0.1, '#f0e2c0');
+        }
+        if (k >= 90) this.slotNames(t);
+      }
+    }
+    for (const s of device.bram_sites) {
+      const i = model.at(s.x, s.y).bram;
+      const used = i !== null;
+      this.rect(s.x + EDGE, s.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, used ? '#45367a' : '#1a1826', used ? '#8468c9' : '#3a3352');
+      if (used) this.bramLabel(s, plan.brams[i].name);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  slot({ x, y, slot }, fill) {
+    const [cx, cy] = slotCentre(x, y, slot);
+    this.rect(cx - 0.125, cy - 0.125, 0.25, 0.25, fill);
+  }
+
+  slotNames(t) {
+    const { ctx, view: { k } } = this;
+    const { luts } = this.model.plan;
+    ctx.font = mono(9);
+    ctx.fillStyle = '#e6edf3';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const max = Math.floor((k * 0.3) / 5.4);
+    for (const i of t.luts) {
+      const [cx, cy] = slotCentre(luts[i].x, luts[i].y, luts[i].slot);
+      const name = luts[i].output;
+      ctx.fillText(name.length > max ? `${name.slice(0, max - 1)}…` : name, this.px(cx), this.py(cy));
+    }
+  }
+
+  bramLabel(site, name) {
+    const { ctx, view: { k } } = this;
+    const size = Math.max(8, Math.min(13, k * 0.4));
+    const max = Math.floor((k * (BRAM_ROWS - 0.6)) / (size * 0.6));
+    if (max < 2) return;
+    ctx.save();
+    ctx.translate(this.px(site.x + EDGE + BODY / 2), this.py(site.y + EDGE + (BRAM_ROWS - 1 + BODY) / 2));
+    ctx.rotate(-Math.PI / 2);
+    ctx.font = mono(size);
+    ctx.fillStyle = '#efeaff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.length > max ? `${name.slice(0, max - 1)}…` : name, 0, 0);
+    ctx.restore();
+  }
+
+  drawPads() {
+    const { ctx, view: { k } } = this;
+    const { width, height } = this.model.device;
+    const size = labelSize(k);
+    ctx.font = mono(size);
+    ctx.textBaseline = 'middle';
+    for (const p of this.pads) {
+      this.rect(p.cx - p.w / 2, p.cy - p.h / 2, p.w, p.h, p.io ? (p.io.dir === 'input' ? '#8f9baa' : '#5d6978') : '#151b23', p.io ? null : '#2b343f');
+      if (!p.io) continue;
+      const text = padLabel(p.io);
+      ctx.fillStyle = '#a5afbb';
+      const vertical = p.side === 'top' || p.side === 'bottom';
+      const near = p.side === 'top' || p.side === 'left';
+      const [x, y] = vertical ? [p.cx, near ? -0.12 : height + 0.12] : [near ? -0.12 : width + 0.12, p.cy];
+      ctx.save();
+      ctx.translate(this.px(x) + (vertical ? 0 : near ? -4 : 4), this.py(y) + (vertical ? (near ? -4 : 4) : 0));
+      if (vertical) ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = (vertical ? !near : near) ? 'right' : 'left';
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  drawCongestion({ horizontal, vertical, capacity }) {
+    const w = 0.3;
+    const colour = (n) => CONGESTION[Math.min(4, Math.floor((n / capacity) * 5))];
+    horizontal.forEach((row, y) => row.forEach((n, x) => n && this.rect(x + CHANNEL, y + CHANNEL - w / 2, 1, w, colour(n))));
+    vertical.forEach((row, y) => row.forEach((n, x) => n && this.rect(x + CHANNEL - w / 2, y + CHANNEL, w, 1, colour(n))));
+  }
+
+  /** Añade al trazado actual los tramos de un net, desplazados a su pista. */
+  trace(segments, shift) {
+    const { ctx } = this;
+    const c = CHANNEL + shift;
+    let [lx, ly] = [-1, -1];
+    for (const [x0, y0, x1, y1] of segments) {
+      if (x0 !== lx || y0 !== ly) ctx.moveTo(this.px(x0 + c), this.py(y0 + c));
+      ctx.lineTo(this.px(x1 + c), this.py(y1 + c));
+      [lx, ly] = [x1, y1];
+    }
+  }
+
+  // ------------------------------------------------------------------ Capa dinámica
+
+  drawOverlay(ctx, view, { activity, pulse, selection, hover, critical, focusStep, dash }) {
+    this.begin(ctx, view);
+    if (activity) this.drawActivity(activity, pulse);
+    if (selection) this.drawSelection(selection);
+    if (critical) this.drawCritical(focusStep, dash);
+    if (hover) this.outline(hover, '#c9d4e0', 1);
+    if (selection) this.outline(selection, '#ffffff', 2.5);
+  }
+
+  drawActivity({ luts, dffs, brams }, pulse) {
+    const { plan } = this.model;
+    const alpha = Math.round(90 + 165 * pulse).toString(16).padStart(2, '0');
+    const fill = `#d8ecff${alpha}`;
+    const fine = this.view.k >= DETAIL;
+    plan.luts.forEach((l, i) => {
+      if (luts[i] !== '1') return;
+      if (fine) this.slot(l, fill);
+      else this.rect(l.x + EDGE + BODY / 4, l.y + EDGE + BODY / 4, BODY / 2, BODY / 2, fill);
+    });
+    plan.dffs.forEach((d, i) => dffs[i] === '1' && fine && this.slot(d, fill));
+    plan.brams.forEach((b, i) => brams[i] === '1' && this.rect(b.x + EDGE, b.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, null, `#d9ccff${alpha}`, 2));
+  }
+
+  outline({ x, y }, colour, width) {
+    const { model } = this;
+    const kind = model.kind(x, y);
+    if (!kind) return;
+    if (kind === 'bram') {
+      const top = 1 + Math.floor((y - 1) / BRAM_ROWS) * BRAM_ROWS;
+      this.rect(x + EDGE - 0.03, top + EDGE - 0.03, BODY + 0.06, BRAM_ROWS - 1 + BODY + 0.06, null, colour, width);
+    } else {
+      this.rect(x + EDGE - 0.03, y + EDGE - 0.03, BODY + 0.06, BODY + 0.06, null, colour, width);
+    }
+  }
+
+  drawSelection(at) {
+    const { ctx, model, view: { k } } = this;
+    const { inputs, outputs } = model.netsOf(at);
+    const width = Math.max(1.2, Math.min(2.5, k / 14));
+    for (const [nets, colour] of [[inputs, '#d3dce6'], [outputs, ACCENT]]) {
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (const net of nets) {
+        const r = model.routes.get(net);
+        if (r) this.trace(colour === ACCENT ? r.segments : model.branch(net, at), offset(r.lane));
+      }
+      ctx.stroke();
+      for (const net of nets) {
+        const ends = colour === ACCENT ? (model.sinks.get(net) ?? []) : [model.drivers.get(net)];
+        for (const e of ends) if (e) this.outline(e, colour, 1);
+      }
+    }
+  }
+
+  drawCritical(focus, dash) {
+    const { ctx, model: { steps, report }, view: { k } } = this;
+    const at = (x, y) => [this.px(x + CHANNEL), this.py(y + CHANNEL)];
+    ctx.save();
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.beginPath();
+    steps.forEach((s, i) => {
+      const prev = steps[i - 1];
+      if (!prev) return;
+      const [a, b] = [this.stepCentre(prev), this.stepCentre(s)].map(([x, y]) => [this.px(x), this.py(y)]);
+      ctx.moveTo(...a);
+      if (prev.x !== s.x || prev.y !== s.y) {
+        ctx.lineTo(...at(prev.x, prev.y));
+        ctx.moveTo(...at(s.x, s.y));
+      }
+      ctx.lineTo(...b);
+    });
+    this.trace(report.timing.segments, 0);
+    const width = Math.max(1.5, Math.min(3, k / 11));
+    ctx.strokeStyle = '#0d1117';
+    ctx.lineWidth = width + 2.5;
+    ctx.stroke();
+    ctx.strokeStyle = '#a32020';
+    ctx.lineWidth = width;
+    ctx.stroke();
+    ctx.strokeStyle = CRITICAL;
+    ctx.setLineDash([k * 0.45, k * 0.3]);
+    ctx.lineDashOffset = -dash * k * 0.75;
+    ctx.stroke();
+    ctx.restore();
+
+    for (const g of this.badges) this.outline(g, CRITICAL, 1.5);
+    if (k < 13) return;
+    const size = Math.max(8, Math.min(11, k * 0.4));
+    ctx.font = `600 ${mono(size)}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const g of this.badges) {
+      let text = ranges(g.steps);
+      if (ctx.measureText(text).width + 6 > k * 1.05) text = String(g.steps[0]);
+      this.badge(g, text, g.steps.includes(focus), size);
+    }
+  }
+
+  badge({ x, y }, text, focused, size) {
+    const { ctx } = this;
+    const w = ctx.measureText(text).width + 6;
+    const [cx, cy] = [this.px(x + EDGE) + w / 2 - 4, this.py(y + EDGE) - 1];
+    ctx.fillStyle = focused ? '#ffffff' : CRITICAL;
+    ctx.beginPath();
+    ctx.roundRect(cx - w / 2, cy - size * 0.65, w, size * 1.3, 2);
+    ctx.fill();
+    ctx.fillStyle = focused ? '#a00000' : '#1c0000';
+    ctx.fillText(text, cx, cy + 0.5);
+  }
+
+  /** Tile bajo un punto de la pantalla, o null. */
+  hit(view, sx, sy) {
+    const [x, y] = [Math.floor((sx - view.ox) / view.k), Math.floor((sy - view.oy) / view.k)];
+    return this.model.kind(x, y) ? { x, y } : null;
+  }
+
+  /** Vista que encaja en `w × h` píxeles los tiles del camino crítico. */
+  fitPath(w, h) {
+    const [xs, ys] = [this.badges.map((g) => g.x), this.badges.map((g) => g.y)];
+    const [x0, y0] = [Math.min(...xs) - 0.8, Math.min(...ys) - 0.8];
+    const [sx, sy] = [Math.max(...xs) + 1.8 - x0, Math.max(...ys) + 1.8 - y0];
+    const k = Math.min(w / sx, h / sy, 90);
+    return { k, ox: (w - sx * k) / 2 - x0 * k, oy: (h - sy * k) / 2 - y0 * k };
+  }
+
+  /** Vista que encaja el chip con sus etiquetas en `w × h` píxeles. */
+  fit(w, h) {
+    const { width, height } = this.model.device;
+    const longest = Math.max(3, ...this.model.plan.ios.map((io) => padLabel(io).length));
+    let k = 10;
+    for (let i = 0; i < 4; i++) {
+      const margin = longest * labelSize(k) * 0.62 + 12;
+      k = Math.max(4, Math.min((w - 2 * margin) / width, (h - 2 * margin) / height, 80));
+    }
+    return { k, ox: (w - width * k) / 2, oy: (h - height * k) / 2 };
+  }
+}
+
+const labelSize = (k) => Math.max(7, Math.min(11, k * 0.4));
+/** `SW[3]` → `SW3`, `SEG_VAL[3]` → `VAL3`: en el borde del chip no sobra espacio. */
+const padLabel = (io) => (io.pin ?? 'sin pin').replace('SEG_', '').replace(/[[\]]/g, '');

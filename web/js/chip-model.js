@@ -1,0 +1,137 @@
+// Índices sobre el informe de síntesis: qué hay en cada posición del chip y quién gobierna cada net.
+
+export const BRAM_ROWS = 4;
+
+export class ChipModel {
+  constructor(report) {
+    this.report = report;
+    this.device = report.device;
+    this.plan = report.floorplan;
+    this.steps = report.timing.path;
+    this.tiles = new Map();
+    this.drivers = new Map();
+    this.sinks = new Map();
+    this.routes = new Map();
+
+    const { luts, dffs, brams, ios, routes } = this.plan;
+    luts.forEach((l, i) => {
+      this.tile(l.x, l.y).luts.push(i);
+      this.drivers.set(l.output, { kind: 'lut', i, x: l.x, y: l.y });
+      for (const net of l.inputs) this.sink(net, l);
+    });
+    dffs.forEach((d, i) => {
+      this.tile(d.x, d.y).dffs.push(i);
+      this.drivers.set(d.q, { kind: 'dff', i, x: d.x, y: d.y });
+      this.sink(d.d, d);
+    });
+    brams.forEach((b, i) => {
+      for (let k = 0; k < BRAM_ROWS; k++) this.tile(b.x, b.y + k).bram = i;
+      for (const net of b.addr.flat()) this.sink(net, b);
+    });
+    ios.forEach((io, i) => {
+      this.tile(io.x, io.y).ios.push(i);
+      if (io.dir === 'input') this.drivers.set(io.net, { kind: 'io', i, x: io.x, y: io.y });
+      else this.sink(io.net, io);
+    });
+    routes.forEach((r, i) => this.routes.set(r.net, { segments: r.segments, lane: i }));
+    for (const t of this.tiles.values()) {
+      t.luts.sort((a, b) => luts[a].slot - luts[b].slot);
+      t.dffs.sort((a, b) => dffs[a].slot - dffs[b].slot);
+    }
+    this.bramColumns = new Set(this.device.bram_columns);
+  }
+
+  key(x, y) {
+    return y * this.device.width + x;
+  }
+  tile(x, y) {
+    const key = this.key(x, y);
+    if (!this.tiles.has(key)) this.tiles.set(key, { luts: [], dffs: [], ios: [], bram: null });
+    return this.tiles.get(key);
+  }
+  at(x, y) {
+    return this.tiles.get(this.key(x, y)) ?? { luts: [], dffs: [], ios: [], bram: null };
+  }
+  sink(net, cell) {
+    if (!this.sinks.has(net)) this.sinks.set(net, []);
+    this.sinks.get(net).push({ x: cell.x, y: cell.y });
+  }
+
+  kind(x, y) {
+    const { width, height } = this.device;
+    if (x < 0 || y < 0 || x >= width || y >= height) return null;
+    const [ex, ey] = [x === 0 || x === width - 1, y === 0 || y === height - 1];
+    if (ex && ey) return null;
+    if (ex || ey) return 'io';
+    return this.bramColumns.has(x) ? 'bram' : 'clb';
+  }
+
+  /** Nets de entrada y de salida de todo lo que hay en una posición. */
+  netsOf({ x, y }) {
+    const t = this.at(x, y);
+    const { luts, dffs, brams, ios } = this.plan;
+    const inputs = [...t.luts.flatMap((i) => luts[i].inputs), ...t.dffs.map((i) => dffs[i].d)];
+    const outputs = [...t.luts.map((i) => luts[i].output), ...t.dffs.map((i) => dffs[i].q)];
+    if (t.bram !== null) {
+      const b = brams[t.bram];
+      inputs.push(...b.addr.flat());
+      outputs.push(...[...this.routes.keys()].filter((n) => n.startsWith(`${b.name}.rd`)));
+    }
+    for (const i of t.ios) (ios[i].dir === 'input' ? outputs : inputs).push(ios[i].net);
+    return { inputs: [...new Set(inputs)], outputs: [...new Set(outputs)] };
+  }
+
+  /** Tramos por los que un net llega desde su origen hasta la posición `at`. */
+  branch(net, at) {
+    const route = this.routes.get(net);
+    if (!route) return [];
+    // En el árbol de rutado cada tile es destino de un único tramo.
+    const into = new Map(route.segments.map((s) => [this.key(s[2], s[3]), s]));
+    const block = this.at(at.x, at.y).bram;
+    const top = block === null ? at.y : this.plan.brams[block].y;
+    const path = new Set();
+    for (let y = top; y < top + (block === null ? 1 : BRAM_ROWS); y++) {
+      for (let s = into.get(this.key(at.x, y)); s && !path.has(s); s = into.get(this.key(s[0], s[1]))) path.add(s);
+    }
+    return [...path].reverse();
+  }
+
+  /** Valor actual (0, 1) de un net, o null si no es observable (salidas de BRAM, relojes). */
+  value(net, sim) {
+    const d = this.drivers.get(net);
+    if (!d || !sim) return null;
+    if (d.kind === 'lut') return Number(sim.values.luts[d.i]);
+    if (d.kind === 'dff') return Number(sim.values.dffs[d.i]);
+    return pinValue(this.plan.ios[d.i].pin, sim.board);
+  }
+}
+
+/** Nivel de un mando de la placa: `SW[3]`, `BTN[0]`, `RST`. */
+export function pinValue(pin, board) {
+  if (pin === 'RST') return Number(board.reset);
+  const m = /^(SW|BTN|LED|SEG_VAL)\[(\d+)\]$/.exec(pin ?? '');
+  if (!m) return null;
+  const word = { SW: board.switches, BTN: board.buttons, LED: board.leds, SEG_VAL: board.seg_value }[m[1]];
+  return (word >> Number(m[2])) & 1;
+}
+
+export const portName = (p, bit = p.bit) => (bit === null ? p.port : `${p.port}[${bit}]`);
+
+/** `7:0, 9` a partir de una lista de bits, como en Verilog. */
+export const bitRange = (bits) =>
+  ranges([...bits].sort((a, b) => a - b))
+    .split(', ')
+    .reverse()
+    .map((r) => r.split('–').reverse().join(':'))
+    .join(', ');
+
+/** `1, 4–6` a partir de una lista creciente. */
+export function ranges(list) {
+  const runs = [];
+  for (const n of list) {
+    const last = runs.at(-1);
+    if (last && last[1] + 1 === n) last[1] = n;
+    else runs.push([n, n]);
+  }
+  return runs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ');
+}

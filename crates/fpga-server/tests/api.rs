@@ -56,6 +56,14 @@ async fn catalogue_and_static_files() {
     let (s, kind, body) = raw(&app, page).await;
     assert_eq!(s, StatusCode::OK);
     assert!(kind.starts_with("text/html") && body.contains("fpga-studio"));
+    for asset in body.split('"').filter(|a| a.starts_with("/css/") || a.starts_with("/js/")) {
+        let (s, kind, _) = raw(&app, Request::get(asset).body(Body::empty()).expect("petición")).await;
+        assert_eq!(s, StatusCode::OK, "{asset}");
+        assert!(
+            kind.starts_with(if asset.ends_with(".css") { "text/css" } else { "text/javascript" }),
+            "{asset}: {kind}"
+        );
+    }
     for bad in ["/no-existe", "/../Cargo.toml", "/%2e%2e/Cargo.toml"] {
         let (s, ..) = raw(&app, Request::get(bad).body(Body::empty()).expect("petición")).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
@@ -176,6 +184,9 @@ async fn programs_run_on_the_synthesized_cpus() {
         assert_eq!(v["waves"]["cycles"].as_array().map(Vec::len), Some(32));
         assert_eq!(v["memory"]["name"], json!("dmem"));
         assert!(v["softcore"]["asm"].is_string());
+        assert!(v["memory"]["asm"].is_null());
+        let (_, imem) = get(&app, "/api/sim/state?bram=imem").await;
+        assert_eq!(imem["memory"]["asm"].as_array().map(Vec::len), Some(256));
 
         let (_, v) = post(&app, "/api/sim/reset", json!({})).await;
         assert_eq!((&v["cycle"], &v["board"]["leds"]), (&json!(0), &json!(0)));
