@@ -74,6 +74,9 @@ impl Trace {
     pub fn set_clocks(&mut self, names: &[String]) {
         self.clocks = names.to_vec();
     }
+    pub fn clocks(&self) -> &[String] {
+        &self.clocks
+    }
 
     /// Memoria que ocupa la captura cuando está llena.
     pub fn max_bytes(&self) -> usize {
