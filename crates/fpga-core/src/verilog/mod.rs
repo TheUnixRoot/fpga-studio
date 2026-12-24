@@ -9,6 +9,8 @@
 //! * los bits leídos fuera del rango de un vector valen 0 y los escritos se descartan;
 //! * la dirección de una memoria se normaliza restando el límite inferior y se **trunca** a
 //!   `addr_bits(depth)`: un índice demasiado grande da la vuelta, como el bus de direcciones de una RAM;
+//! * la expresión conectada a un puerto se evalúa con su propio ancho y después se extiende (con signo si
+//!   lo tiene), como hacen Yosys e Icarus: `.a(x + y)` no gana un bit de acarreo porque `a` sea más ancho;
 //! * las funciones se expanden en cada llamada, con sus variables a 0 al empezar.
 
 mod ast;

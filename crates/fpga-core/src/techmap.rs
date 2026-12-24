@@ -692,7 +692,7 @@ mod tests {
         v
     }
 
-    fn check_random(seed: u64) {
+    fn random_design(seed: u64) -> LogicDesign {
         let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut rnd = move |m: u64| {
             s ^= s << 13;
@@ -718,7 +718,11 @@ mod tests {
         let outs: Vec<Lit> = pool.iter().rev().take(6).map(|l| l.xor_inv(rnd(2) == 1)).collect();
         d.ports.push(LPort { name: "i".into(), dir: PortDir::Input, bits: ins });
         d.ports.push(LPort { name: "o".into(), dir: PortDir::Output, bits: outs });
-        let (d, _) = d.resolve().expect("sin bucles");
+        d.resolve().expect("sin bucles").0
+    }
+
+    fn check_random(seed: u64) {
+        let d = random_design(seed);
         let nl = map_to_netlist(&d, if seed % 2 == 0 { Goal::Area } else { Goal::Speed }).expect("mapea");
         let order = nl.topo_order().expect("acíclica");
         for x in 0..256usize {
@@ -739,6 +743,65 @@ mod tests {
             }
             for (l, &n) in d.ports[1].bits.iter().zip(&nl.ports[1].nets) {
                 assert_eq!(v[l.node() as usize] ^ l.inverted(), nets[n as usize], "semilla {seed} entrada {x}");
+            }
+        }
+    }
+
+    /// `expand` y `shrink` frente a la evaluación directa de la función sobre los valores de las hojas.
+    #[test]
+    fn cut_expand_and_shrink_preserve_the_function() {
+        let value = |c: &Cut, leaf: &dyn Fn(u32) -> bool| {
+            let idx = c.leaves().iter().enumerate().fold(0, |s, (i, &l)| s | (leaf(l) as usize) << i);
+            c.tt >> idx & 1 == 1
+        };
+        let all = [10u32, 20, 30, 40];
+        for subset in 0..16usize {
+            let leaves: Vec<u32> = (0..4).filter(|i| subset >> i & 1 == 1).map(|i| all[i]).collect();
+            let mut c = Cut { n: leaves.len() as u8, ..Cut::trivial(0) };
+            c.leaves = [0; 4];
+            c.leaves[..leaves.len()].copy_from_slice(&leaves);
+            for seed in 0..500u32 {
+                c.tt = (seed.wrapping_mul(0x9E37_79B1) >> 11) as u16;
+                if seed % 5 == 0 {
+                    c.tt = VAR_TT[seed as usize / 5 % 4] ^ if seed % 2 == 0 { 0xFFFF } else { 0 };
+                }
+                // Como todas las tablas del mapeador: independiente de las variables que no son hojas.
+                c.tt = c.expand(&leaves);
+                let wide = Cut { leaves: all, n: 4, tt: c.expand(&all), ..c };
+                let mut small = c;
+                small.shrink();
+                for x in 0..16u32 {
+                    let leaf = |l: u32| x >> (l / 10 - 1) & 1 == 1;
+                    assert_eq!(value(&wide, &leaf), value(&c, &leaf));
+                    assert_eq!(value(&small, &leaf), value(&c, &leaf));
+                }
+                // Queda lo mínimo, ordenado y con la tabla repetida en las variables libres.
+                assert!(small.leaves().windows(2).all(|w| w[0] < w[1]));
+                for (i, v) in VAR_TT.iter().enumerate() {
+                    let depends = (small.tt & v) >> (1 << i) != small.tt & !v;
+                    assert_eq!(depends, i < small.n as usize, "tabla {:04x}", small.tt);
+                }
+            }
+        }
+    }
+
+    /// Las referencias que la pasada de área exacta mantiene de forma incremental son las reales.
+    #[test]
+    fn exact_area_keeps_reference_counts() {
+        for seed in 1..40 {
+            let d = random_design(seed);
+            for goal in [Goal::Speed, Goal::Area] {
+                let mut m = Mapper::new(&d, goal);
+                m.run_pass(Pass::Depth);
+                m.cover();
+                for p in [Pass::Flow, Pass::Exact, Pass::Exact] {
+                    m.run_pass(p);
+                    let kept = m.refs.clone();
+                    m.cover();
+                    if p == Pass::Exact {
+                        assert_eq!(kept, m.refs, "semilla {seed}");
+                    }
+                }
             }
         }
     }

@@ -195,6 +195,22 @@ impl LogicNet {
         let q = self.and(!a, b);
         self.or(p, q).xor_inv(inv)
     }
+    /// Reconoce `l = s ? t : e` en la estructura del grafo.
+    fn as_mux(&self, l: Lit) -> Option<(Lit, Lit, Lit)> {
+        let and = |l: Lit| match self.nodes[l.node() as usize] {
+            Node::And(x, y) if l.inverted() => Some([x, y]),
+            _ => None,
+        };
+        let [p, q] = and(l).or_else(|| and(!l))?;
+        let (p, q) = (and(p)?, and(q)?);
+        for (i, j) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            if p[i] == !q[j] {
+                let pol = !l.inverted();
+                return Some((p[i], p[1 - i].xor_inv(pol), q[1 - j].xor_inv(pol)));
+            }
+        }
+        None
+    }
     /// `s ? t : e`
     pub fn mux(&mut self, s: Lit, t: Lit, e: Lit) -> Lit {
         if t == e {
@@ -205,6 +221,28 @@ impl LogicNet {
         }
         if t == !e {
             return self.xor(s, e);
+        }
+        // `s ? q : (en ? d : q)` = `(!s & en) ? d : q`: los bits de un registro comparten así una sola
+        // habilitación en lugar de repetir las condiciones en cada uno.
+        if let Some((s2, a, b)) = self.as_mux(e) {
+            if b == t {
+                let en = self.and(!s, s2);
+                return self.mux(en, a, t);
+            }
+            if a == t {
+                let en = self.and(!s, !s2);
+                return self.mux(en, b, t);
+            }
+        }
+        if let Some((s2, a, b)) = self.as_mux(t) {
+            if b == e {
+                let en = self.and(s, s2);
+                return self.mux(en, a, e);
+            }
+            if a == e {
+                let en = self.and(s, !s2);
+                return self.mux(en, b, e);
+            }
         }
         let p = self.and(s, t);
         let q = self.and(!s, e);
