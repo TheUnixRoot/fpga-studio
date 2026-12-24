@@ -29,3 +29,15 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 9. **Sesiones HTTP**: cada pestaña usa un `session` propio (máx. 32, LRU). `/api/report` permite recuperar el
    último informe al recargar la página.
 10. `resolve` propaga constantes sobre todo el diseño antes de podar, y detecta bucles también en lógica sin usar.
+11. **Memorias que no caben en una BRAM** (borradas en el reset, varias escrituras por flanco): si tienen como mucho
+    2048 bits (`synth::MAX_REGISTER_MEMORY_BITS`; 8192 entre todas) se implementan con biestables y multiplexores, con
+    la nota `MEM_AS_REGS`; si no, error `MULTI_WRITE`/`MEM_RESET`. Es una reescritura `Design` → `Design` interna de
+    `synth` (`memregs.rs`): `BehavioralSim` ejecuta el diseño original, así que la equivalencia también la valida. Las
+    palabras aparecen como señales `regs[i]`, no en el visor de memorias. Dos `always` sobre una memoria: siempre error.
+12. **División y resto**: `Div/Rem` (con y sin signo) en la IR y divisor de restauración combinacional en `synth`, con
+    la nota `DIVISION`. Entre cero (`x` en Verilog): cociente todo unos y resto = dividendo. Entre una constante 0: error.
+13. **Bancos de pruebas en el mismo fichero**: un módulo sin puertos y con `#`, `$tarea`, `forever` o `wait` se salta
+    entero en el parser, con la nota `TESTBENCH`. Si hay varios módulos sin instanciar, el superior es el que reúne más.
+14. **Mensajes para principiantes**: un error de sintaxis debe decir qué falta y dónde se abrió; las palabras de
+    SystemVerilog, C o VHDL tienen consejo propio (`verilog/tests/students.rs`), igual que las instrucciones ausentes de
+    los mini-procesadores y los `.pcf` de otros fabricantes.

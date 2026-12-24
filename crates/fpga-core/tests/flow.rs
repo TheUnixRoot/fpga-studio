@@ -1,6 +1,7 @@
 //! Flujo completo sobre los tres chips.
 
 use fpga_core::device::{device, devices, Device};
+use fpga_core::error::Severity;
 use fpga_core::examples::{example, examples};
 use fpga_core::flow::{compile, CompileRequest, Compiled, FlowError, SourceKind};
 use fpga_core::workbench::Workbench;
@@ -26,7 +27,7 @@ fn examples_fit_where_documented() {
                     assert!(c.netlist.luts.len() < 650, "{}: {} LUT4", e.id, c.netlist.luts.len());
                     assert!(c.timing.fmax_mhz.is_some(), "{}", e.id);
                     assert_eq!(c.softcore.as_ref().map(|s| s.isa), e.isa, "{}", e.id);
-                    let noise: Vec<_> = c.diagnostics.iter().filter(|d| d.is_error()).collect();
+                    let noise: Vec<_> = c.diagnostics.iter().filter(|d| d.severity != Severity::Info).collect();
                     assert!(noise.is_empty(), "{}: {noise:?}", e.id);
                 }
                 Err(err) => {

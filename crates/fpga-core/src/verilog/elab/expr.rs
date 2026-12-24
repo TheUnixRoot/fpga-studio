@@ -448,13 +448,58 @@ impl<'s> Elab<'_, 's, '_> {
         let cond = self.condition(scope, &t[0])?;
         // Con condición constante la otra rama puede tener índices fuera de rango: no se elabora.
         match fold::as_const(&cond) {
-            Some(c) => self.elab(scope, &t[if c.is_zero() { 2 } else { 1 }], ty),
+            Some(c) => {
+                let (taken, skipped) = if c.is_zero() { (&t[2], &t[1]) } else { (&t[1], &t[2]) };
+                self.mark_read(scope, skipped)?;
+                self.elab(scope, taken, ty)
+            }
             None => {
                 let a = self.elab(scope, &t[1], ty)?;
                 let b = self.elab(scope, &t[2], ty)?;
                 Ok(fold::mux(cond, a, b))
             }
         }
+    }
+
+    /// Da por leídas las señales de una rama que un parámetro descarta: no merecen un aviso `UNUSED`.
+    fn mark_read(&mut self, scope: ScopeId, e: &Expr<'s>) -> R<()> {
+        self.enter(e.loc)?;
+        self.tick(1, e.loc)?;
+        let mut name = None;
+        let children: Vec<&Expr<'s>> = match &e.kind {
+            ExprKind::Num(_) => Vec::new(),
+            ExprKind::Ident(n) => {
+                name = Some(*n);
+                Vec::new()
+            }
+            ExprKind::Select(id, sels) => {
+                name = Some(id.name);
+                let mut parts = Vec::new();
+                for s in sels {
+                    match s {
+                        Select::Bit(a) => parts.push(a),
+                        Select::Part(a, b) | Select::Up(a, b) | Select::Down(a, b) => parts.extend([a, b]),
+                    }
+                }
+                parts
+            }
+            ExprKind::Unary(_, a) => vec![a],
+            ExprKind::Binary(_, a, b) => vec![a, b],
+            ExprKind::Ternary(t) => t.iter().collect(),
+            ExprKind::Concat(v) | ExprKind::Repl(_, v) | ExprKind::Call(_, v) | ExprKind::SysCall(_, v) => {
+                v.iter().collect()
+            }
+        };
+        match name.and_then(|n| self.find(scope, n)) {
+            Some((Entity::Var(s), _)) => self.vars[s].read = true,
+            Some((Entity::Mem(m), _)) => self.mems[m].read = true,
+            _ => {}
+        }
+        for c in children {
+            self.mark_read(scope, c)?;
+        }
+        self.depth -= 1;
+        Ok(())
     }
 
     fn elab_binary(&mut self, scope: ScopeId, op: BinOp, a: &Expr<'s>, b: &Expr<'s>, ty: Ty, loc: Loc) -> R<Ir> {

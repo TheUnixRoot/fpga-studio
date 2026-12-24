@@ -261,14 +261,32 @@ fn parse_set_io(words: &[(u32, &str)], line: u32) -> Result<PcfEntry, Diagnostic
     }
     let (port, pin) = match args[..] {
         [port, pin] => (port, pin),
+        [_, _, (col, extra), ..] if extra.starts_with("//") => {
+            return Err(syntax(col, "los comentarios de un .pcf empiezan por '#', no por '//'".into()));
+        }
         [_, _, (col, extra), ..] => return Err(syntax(col, format!("sobra '{}' al final de la línea", quote(extra)))),
         _ => return Err(syntax(end, "se esperaba: set_io <puerto> <pin>, p. ej. set_io led[0] LED[0]".into())),
     };
+    for (col, text) in [port, pin] {
+        if let Some(c) = text.chars().last().filter(|c| matches!(c, ';' | ',')) {
+            let col = col.saturating_add(text.chars().count() as u32 - 1);
+            return Err(syntax(
+                col,
+                format!("sobra '{c}': puerto y pin se separan con espacios y la línea no lleva final"),
+            ));
+        }
+    }
     let (name, bits) = split_port(port.1).ok_or_else(|| {
         syntax(port.0, format!("puerto mal escrito: '{}'; usa nombre, nombre[3] o nombre[7:0]", quote(port.1)))
     })?;
     let pins = BoardPin::parse_range(pin.1).ok_or_else(|| {
-        let msg = format!("pin desconocido '{}'; la placa tiene {PIN_HELP}", quote(pin.1));
+        let bank = BANKS.iter().find(|b| b.0.eq_ignore_ascii_case(pin.1));
+        let msg = match bank {
+            Some((name, n, _)) => {
+                format!("falta el índice de '{name}': escribe {name}[0], o {name}[{}:0] para un bus", n - 1)
+            }
+            None => format!("pin desconocido '{}'; la placa tiene {PIN_HELP}", quote(pin.1)),
+        };
         Diagnostic::error(Stage::Pcf, "PCF_UNKNOWN_PIN", msg, Loc::new(line, pin.0))
     })?;
     let bits = match bits {
@@ -306,7 +324,11 @@ pub fn parse_pcf(text: &str) -> DResult<Pcf> {
         let words = words(content);
         let Some(&(col, cmd)) = words.first() else { continue };
         if cmd != "set_io" {
-            let msg = format!("orden desconocida '{}'; solo se admite set_io", quote(cmd));
+            let hint = match cmd {
+                "set_property" | "create_clock" | "NET" => ": es un fichero de Vivado o ISE (.xdc/.ucf), no un .pcf",
+                _ => "",
+            };
+            let msg = format!("orden desconocida '{}'{hint}; solo se admite set_io <puerto> <pin>", quote(cmd));
             diags.push(Diagnostic::error(Stage::Pcf, "PCF_SYNTAX", msg, Loc::new(line, col)));
             continue;
         }
@@ -847,6 +869,39 @@ mod tests {
                 ("PCF_WIDTH", Some(9), Some(8)),
             ]
         );
+    }
+
+    #[test]
+    fn student_mistakes_get_specific_advice() {
+        let cases = [
+            ("set_io clk CLK;", 15, "sobra ';'"),
+            ("set_io clk, CLK", 11, "sobra ','"),
+            ("set_io clk CLK // reloj", 16, "por '#'"),
+            ("set_io sw SW", 11, "SW[15:0]"),
+            ("set_property PACKAGE_PIN W5 [get_ports clk]", 1, "Vivado"),
+        ];
+        for (text, col, advice) in cases {
+            let e = parse_pcf(text).unwrap_err();
+            assert_eq!((e.len(), e[0].col), (1, Some(col)), "{text}: {}", e[0]);
+            assert!(e[0].message.contains(advice), "{text}: {}", e[0]);
+        }
+    }
+
+    #[test]
+    fn auto_pcf_recognises_common_display_names() {
+        // Nombres del ejemplo de Basys 3 más copiado.
+        let ports = vec![
+            port("clock_100Mhz", PortDir::Input, 2, 1),
+            port("resetn", PortDir::Input, 3, 1),
+            port("Anode_Activate", PortDir::Output, 10, 4),
+            port("LED_out", PortDir::Output, 20, 7),
+        ];
+        let (map, warn) = bind(&parse_pcf(&auto_pcf(&ports)).unwrap(), &ports).unwrap();
+        assert!(warn.is_empty());
+        assert_eq!(map.pin_of(0, 0), Some(BoardPin::Clk));
+        assert_eq!(map.pin_of(2, 3), Some(BoardPin::An(3)));
+        assert_eq!(map.pin_of(3, 6), Some(BoardPin::Seg(6)));
+        assert_eq!(active_low_resets(&ports).collect::<Vec<_>>(), [1]);
     }
 
     #[test]

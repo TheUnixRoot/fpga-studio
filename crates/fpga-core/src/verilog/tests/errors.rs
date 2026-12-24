@@ -196,6 +196,14 @@ fn common_idioms_are_silent() {
 }
 
 #[test]
+fn signals_of_a_branch_discarded_by_a_parameter_count_as_used() {
+    clean(
+        "module t #(parameter P = 0) (input clk, input [1:0] a, output [3:0] y); reg [3:0] r; reg [3:0] m [0:3];
+        always @(posedge clk) begin r <= ~y; m[a] <= y; end assign y = P ? (r + 1) ^ {m[r[1:0]]} : a; endmodule",
+    );
+}
+
+#[test]
 fn a_repeated_submodule_warns_once() {
     let (_, w) = compile(
         "module s(input a, output y); wire dead = a; assign y = a; endmodule
