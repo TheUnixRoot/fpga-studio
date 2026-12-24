@@ -6,7 +6,7 @@
 use super::{Lit, LogicDesign, LogicNet, Node};
 use std::collections::{HashMap, HashSet};
 
-/// Por debajo de estos slots una cadena no compensa: la misma función en LUT4 ocupa y tarda parecido.
+/// Slots con puerta a partir de los que compensa una cadena.
 const MIN_SLOTS: usize = 4;
 
 /// Un slot de la cadena: la LUT de `p`, el multiplexor de acarreo (`co`) y la XOR de suma (`sum`).
@@ -102,6 +102,13 @@ impl LogicNet {
         }
         if ci.node() == p.node() {
             ci = Lit::constant(ci == p);
+        }
+        // Con la misma `p` que el eslabón anterior ya se sabe qué eligió: la extensión de signo no alarga la cadena.
+        if let Node::Carry { p: q, di: d, ci: c } = self.nodes[ci.node() as usize] {
+            if q.node() == p.node() {
+                let chosen = if q == p { c } else { d };
+                return self.normal_carry(p, di, chosen.xor_inv(ci.inverted()));
+            }
         }
         if di == ci {
             return Ok(di);
@@ -258,10 +265,19 @@ impl LogicDesign {
             }
         }
     }
-    /// Nodos que deben volver a puertas: cadenas demasiado cortas y sumas sin slot.
+    /// ¿Compensa la cadena? Un slot cuya `p` ya necesita una puerta ahorra otra LUT4. Los que solo dejan pasar una
+    /// señal gastan una: los bits de un contador casi se pagan solos, pero los de una comparación con una constante
+    /// se agruparían de tres en tres en puertas.
+    fn profitable(&self, chain: &Chain) -> bool {
+        let is_gate = |s: &&CarrySlot| matches!(self.net.node(s.p.node()), Node::And(..) | Node::Sum { .. });
+        let gates = chain.slots.iter().filter(is_gate).count();
+        let single = if chain.slots.iter().any(|s| s.sum.is_some()) { 3 } else { 2 };
+        5 * gates + single * (chain.slots.len() - gates) >= 5 * MIN_SLOTS
+    }
+    /// Nodos que deben volver a puertas: cadenas que no compensan y sumas sin slot.
     pub(super) fn unprofitable_carries(&self) -> HashSet<u32> {
         let (chains, loose) = self.net.chains();
-        let short = chains.iter().filter(|c| c.slots.len() < MIN_SLOTS).flat_map(|c| &c.slots);
+        let short = chains.iter().filter(|c| !self.profitable(c)).flat_map(|c| &c.slots);
         loose.into_iter().chain(short.flat_map(|s| s.co.into_iter().chain(s.sum))).collect()
     }
 }

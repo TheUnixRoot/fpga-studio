@@ -1,7 +1,7 @@
 //! Multiplicadores: candidatos a bloque DSP y su equivalente en puertas.
 
 use super::{LReg, Lit, LogicDesign, LogicNet, Node};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Ancho de cada operando de un bloque DSP.
 pub const DSP_WIDTH: usize = 18;
@@ -150,22 +150,45 @@ impl LogicDesign {
         }
         spilled
     }
-    /// `always @(posedge clk) p <= a * b;` → usa el registro de salida interno del DSP.
+    /// `always @(posedge clk) p <= a * b;` → usa el registro de salida interno del DSP. Con borrado síncrono
+    /// (`p <= clr ? 0 : a * b`) se anula un factor, que es más barato que anular el producto.
     pub(super) fn absorb_product_registers(&mut self) -> Vec<String> {
         if self.net.muls.is_empty() {
             return Vec::new();
         }
         let fanout = self.fanout();
         let by_d: HashMap<Lit, usize> = self.regs.iter().enumerate().map(|(i, r)| (r.d, i)).collect();
+        // Único `And` que usa cada bit de producto, con el otro operando.
+        let mut gated: HashMap<Lit, (Lit, Lit)> = HashMap::new();
+        let products: HashSet<u32> = self.net.muls.iter().flat_map(|m| m.p.iter().map(|l| l.node())).collect();
+        for n in 0..self.net.len() as u32 {
+            if let Node::And(a, b) = self.net.node(n) {
+                for (p, k) in [(a, b), (b, a)] {
+                    if products.contains(&p.node()) && fanout.get(&n) == Some(&1) {
+                        gated.insert(p, (Lit::new(n, false), k));
+                    }
+                }
+            }
+        }
         let mut remove = vec![false; self.regs.len()];
         for i in 0..self.net.muls.len() {
             let m = &self.net.muls[i];
-            let mut control = None;
+            let (mut control, mut enable) = (None, None);
+            // Registro que captura el bit `d`, directamente o con el mismo `And` que los demás.
+            let mut register = |d: &Lit| {
+                let (at, k) = match (by_d.get(d), gated.get(d)) {
+                    (Some(&r), _) => (r, Lit::TRUE),
+                    (None, Some((and, k))) => (*by_d.get(and)?, *k),
+                    _ => return None,
+                };
+                let same = *enable.get_or_insert(k) == k;
+                Some(at).filter(|&r| same && absorbable(&self.regs[r], &mut control))
+            };
             let regs: Option<Vec<Option<usize>>> =
                 m.p.iter()
                     .map(|d| match fanout.get(&d.node()) {
                         None => Some(None),
-                        Some(1) => by_d.get(d).copied().filter(|&r| absorbable(&self.regs[r], &mut control)).map(Some),
+                        Some(1) => register(d).map(Some),
                         _ => None,
                     })
                     .collect();
@@ -181,6 +204,13 @@ impl LogicDesign {
                 };
             }
             (self.net.muls[i].clk, self.net.muls[i].rst) = (Some(clk), rst);
+            if let Some(k) = enable.filter(|&k| k != Lit::TRUE) {
+                let m = &self.net.muls[i];
+                let narrow = if m.b.bits.len() < m.a.bits.len() { &m.b.bits } else { &m.a.bits }.clone();
+                let bits = narrow.iter().map(|&l| self.net.and(l, k)).collect();
+                let m = &mut self.net.muls[i];
+                if m.b.bits.len() < m.a.bits.len() { &mut m.b } else { &mut m.a }.bits = bits;
+            }
         }
         self.remove_regs(&remove)
     }

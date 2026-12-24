@@ -2,6 +2,7 @@
 
 use fpga_core::bits::Bits;
 use fpga_core::device::{device, devices, Device, BELS_PER_CLB};
+use fpga_core::examples::{example, examples};
 use fpga_core::flow::{compile_with, CompileRequest, Compiled, FlowError, FlowOptions, SourceKind};
 use fpga_core::netlist::Netlist;
 use fpga_core::sim::check_equivalence;
@@ -188,6 +189,30 @@ fn adders_subtractors_and_comparators_are_equivalent() {
         );
         assert!(n[1].carries.len() >= 4 && n[1].luts.len() < n[0].luts.len());
     }
+}
+
+/// El borrado síncrono de un producto registrado se hace anulando un factor, dentro del DSP.
+#[test]
+fn synchronously_cleared_products_stay_in_the_dsp() {
+    for signed in ["", "signed"] {
+        let n = golden(
+            &format!(
+                "module m(input clk, input clr, input {signed} [9:0] a, input {signed} [6:0] b,
+                          output reg {signed} [16:0] p);
+                 always @(posedge clk) if (clr) p <= 0; else p <= a * b; endmodule"
+            ),
+            300,
+        );
+        assert_eq!((n[2].luts.len(), n[2].dffs.len(), n[2].dsps.len()), (7, 0, 1));
+    }
+}
+
+/// La extensión de signo no alarga la cadena de acarreo.
+#[test]
+fn sign_extension_does_not_lengthen_chains() {
+    let src = "module m(input signed [7:0] a, input signed [7:0] b, output lt, output [31:0] s);
+               wire signed [31:0] x = a, y = b; assign lt = x < y; assign s = x + y; endmodule";
+    assert!(golden(src, 300)[1].carries.iter().all(|c| c.bits.len() <= 9));
 }
 
 /// Netlist real de `synth_ice40 -dsp`, con tres SB_MAC16 y cadenas de SB_CARRY.
@@ -395,4 +420,35 @@ fn hostile_multipliers_and_clocks_never_panic() {
     let self_loop = "module m(input [7:0] a, output [15:0] p); assign p = a * p[7:0]; endmodule";
     let e = flow(self_loop, "edu1k", FlowOptions::default()).expect_err("bucle");
     assert!(e.diagnostics.iter().any(|d| d.code == "COMB_LOOP"));
+}
+
+/// Los diez ejemplos, con todos los recursos del chip recomendado, se comportan como su RTL.
+#[test]
+fn examples_are_equivalent_with_dedicated_resources() {
+    for e in examples() {
+        let (d, _) = compile_verilog(e.verilog, None).expect("Verilog");
+        let options = FlowOptions::default().synth(device(e.recommended_device).expect("chip"));
+        let n = Arc::new(elaborate_with(&d, &options).and_then(|l| l.map(Goal::Speed)).expect("síntesis").netlist);
+        let mut rng = Rng(0xFACE);
+        let mut stim = |c: u64, port: &str, w: u32| match port {
+            "rst" => Bits::from_u64(1, (c < 2 || rng.below(97) == 0) as u64),
+            _ => rng.bits(w),
+        };
+        check_equivalence(&Arc::new(d), &n, 1000, &mut stim).unwrap_or_else(|x| panic!("{}: {x}", e.id));
+    }
+}
+
+/// La matriz sistólica usa los cuatro DSP de Edu-1K, y cada multiplicador que no va a un DSP cuesta unas 75 LUT4.
+#[test]
+fn the_systolic_array_uses_every_dsp_of_edu1k() {
+    let e = example("09_mini_systolic_2x2").expect("ejemplo");
+    let run = |use_dsp| {
+        let device = device("edu1k").expect("chip");
+        let req = CompileRequest { source: e.verilog, kind: SourceKind::Verilog, pcf: e.pcf, device, top: None };
+        compile_with(req, FlowOptions { use_dsp, ..FlowOptions::default() }).expect("cabe en Edu-1K")
+    };
+    let (on, off) = (run(true), run(false));
+    assert_eq!((on.pnr.utilization.dsp.used, on.pnr.utilization.dsp.available, off.stats.dsps), (4, 4, 0));
+    assert!(on.stats.luts + 4 * 60 < off.stats.luts, "{} y {}", on.stats.luts, off.stats.luts);
+    assert!(on.timing.fmax_mhz > off.timing.fmax_mhz);
 }

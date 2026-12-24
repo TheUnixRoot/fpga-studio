@@ -14,8 +14,8 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 
 ## Hitos v2.0 — Full Lab Edition
 - [x] H8 · DSP, cadenas de acarreo, reloj objetivo/PLL, holgura setup/hold y CDC
-- [ ] H9 · Placa: pantalla VGA 64×64 y UART 8N1
-- [ ] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
+- [x] H9 · Placa: pantalla VGA 64×64 y UART 8N1
+- [x] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
 - [ ] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
 - [ ] H12 · Interfaz web v2
 - [ ] H13 · Revisión adversarial v2, verificación, README, DONE_V2.flag
