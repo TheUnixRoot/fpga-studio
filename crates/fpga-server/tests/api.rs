@@ -168,8 +168,11 @@ async fn yosys_json_import() {
 async fn programs_run_on_the_synthesized_cpus() {
     let app = fpga_server::api::router();
     for p in programs() {
-        let mips = p.id.starts_with("mips");
-        let (id, mode) = if mips { ("05_mini_mips32", "mips") } else { ("06_mini_arm32", "arm") };
+        let (id, mode) = match p.id.split('_').next() {
+            Some("mips") => ("05_mini_mips32", "mips"),
+            Some("rv32i") => ("10_mini_rv32i", "rv32i"),
+            _ => ("06_mini_arm32", "arm"),
+        };
         assert_eq!(synth(&app, id, "edu1k").await.0, StatusCode::OK);
         let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": mode, "source": p.source })).await;
         assert_eq!(s, StatusCode::OK, "{v}");

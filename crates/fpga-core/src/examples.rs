@@ -1,4 +1,4 @@
-//! Diseños de ejemplo (Verilog + `.pcf`) y programas para los dos *soft-cores*.
+//! Diseños de ejemplo (Verilog + `.pcf`) y programas para los *soft-cores*.
 
 use crate::softcore_asm::Isa;
 use serde::Serialize;
@@ -32,7 +32,7 @@ pub struct ProgramPreset {
     pub max_cycles: u32,
 }
 
-/// Palabras de la memoria de instrucciones de ambos procesadores.
+/// Palabras de la memoria de instrucciones de los procesadores.
 pub const IMEM_WORDS: usize = 256;
 
 const TINY: &str = "tiny256";
@@ -44,7 +44,7 @@ macro_rules! hdl {
     };
 }
 
-const EXAMPLES: [Example; 6] = [
+const EXAMPLES: [Example; 7] = [
     Example {
         id: "01_alu_8bit",
         title: "ALU de 8 bits",
@@ -112,9 +112,20 @@ const EXAMPLES: [Example; 6] = [
         imem: Some("imem"),
         recommended_device: EDU,
     },
+    Example {
+        id: "10_mini_rv32i",
+        title: "Procesador Mini-RV32I",
+        description: "CPU monociclo con instrucciones RISC-V (RV32I) reales, 32 registros y llamadas a función con \
+                      JAL y JALR. Compara sus formatos de instrucción con los de MIPS.",
+        verilog: hdl!("10_mini_rv32i.v"),
+        pcf: hdl!("10_mini_rv32i.pcf"),
+        isa: Some(Isa::Rv32i),
+        imem: Some("imem"),
+        recommended_device: EDU,
+    },
 ];
 
-const PROGRAMS: [ProgramPreset; 4] = [
+const PROGRAMS: [ProgramPreset; 6] = [
     ProgramPreset {
         id: "mips_fibonacci",
         isa: Isa::Mips,
@@ -147,6 +158,22 @@ const PROGRAMS: [ProgramPreset; 4] = [
         expected_output: 1234,
         max_cycles: 80,
     },
+    ProgramPreset {
+        id: "rv32i_fibonacci",
+        isa: Isa::Rv32i,
+        title: "Sucesión de Fibonacci",
+        source: hdl!("rv32i_fibonacci.asm"),
+        expected_output: 6765,
+        max_cycles: 200,
+    },
+    ProgramPreset {
+        id: "rv32i_suma_vector",
+        isa: Isa::Rv32i,
+        title: "Suma de un vector",
+        source: hdl!("rv32i_suma_vector.asm"),
+        expected_output: 1234,
+        max_cycles: 80,
+    },
 ];
 
 /// Todos los ejemplos, en orden didáctico.
@@ -159,7 +186,7 @@ pub fn example(id: &str) -> Option<&'static Example> {
     EXAMPLES.iter().find(|e| e.id == id)
 }
 
-/// Programas de ejemplo de los dos procesadores; el primero de cada `isa` es el que trae `imem` de serie.
+/// Programas de ejemplo de los procesadores; el primero de cada `isa` es el que trae `imem` de serie.
 pub fn programs() -> &'static [ProgramPreset] {
     &PROGRAMS
 }
@@ -217,6 +244,17 @@ mod tests {
             assert_eq!(map.pins.len(), next as usize - 2);
             assert!(e.isa.is_some() || map.pins.len() <= 48, "{}", e.id);
         }
+    }
+
+    /// El `.pcf` del Mini-RV32I nombra todos sus puertos: la síntesis no deja ninguno sin pin.
+    #[test]
+    fn rv32i_pcf_covers_every_port() {
+        let e = example("10_mini_rv32i").unwrap();
+        let (design, _) = crate::verilog::compile_verilog(e.verilog, None).unwrap();
+        let ports = crate::synth::synthesize(&design, crate::techmap::Goal::Speed).unwrap().netlist.ports;
+        let (map, warnings) = bind(&parse_pcf(e.pcf).unwrap(), &ports).unwrap();
+        assert_eq!(warnings, vec![]);
+        assert_eq!(map.pins.len(), ports.iter().map(|p| p.nets.len()).sum::<usize>());
     }
 
     /// Las palabras escritas a mano en el bloque `initial` coinciden con el ensamblador.
