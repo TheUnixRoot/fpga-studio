@@ -316,6 +316,37 @@ mod tests {
                         }
                     }
                 }
+                Isa::Rv32i => {
+                    let (a, b, rd) = (r[f(15, 5)], r[f(20, 5)], f(7, 5));
+                    let imm = (w as i32 >> 20) as u32;
+                    let high = |bit: u32| ((w as i32 >> 31) << bit) as u32;
+                    let written = match (w & 127, f(12, 3)) {
+                        (0x33, 0) if w >> 25 == 0 => Some(a.wrapping_add(b)),
+                        (0x33, 2) => Some(((a as i32) < b as i32) as u32),
+                        (0x13, 0) => Some(a.wrapping_add(imm)),
+                        (0x03, 2) => Some(access(a.wrapping_add(imm), None)),
+                        (0x23, 2) => {
+                            access(a.wrapping_add(imm & !31 | rd as u32), Some(b));
+                            None
+                        }
+                        (0x63, 1) => {
+                            if a != b {
+                                let low = f(7, 1) << 11 | f(25, 6) << 5 | f(8, 4) << 1;
+                                next = pc.wrapping_add(high(12) | low as u32);
+                            }
+                            None
+                        }
+                        (0x67, 0) => Some(std::mem::replace(&mut next, a.wrapping_add(imm))),
+                        (0x6F, _) => {
+                            let low = f(12, 8) << 12 | f(20, 1) << 11 | f(21, 10) << 1;
+                            Some(std::mem::replace(&mut next, pc.wrapping_add(high(20) | low as u32)))
+                        }
+                        other => panic!("opcode {other:x?}"),
+                    };
+                    if let Some(v) = written.filter(|_| rd != 0) {
+                        r[rd] = v;
+                    }
+                }
             }
             halted = next == pc;
             pc = next;
