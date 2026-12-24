@@ -502,6 +502,40 @@ impl<'s> Elab<'_, 's, '_> {
         Ok(())
     }
 
+    /// Expresión de literales y parámetros. No vale una variable de bucle, que compara con muchos valores.
+    fn is_named_constant(&self, scope: ScopeId, e: &Expr<'s>) -> bool {
+        match &e.kind {
+            ExprKind::Num(_) => true,
+            ExprKind::Ident(name) => matches!(self.find(scope, name), Some((Entity::Const(_), _))),
+            ExprKind::Binary(_, a, b) => self.is_named_constant(scope, a) && self.is_named_constant(scope, b),
+            _ => false,
+        }
+    }
+
+    /// Comparaciones cuyo resultado no depende de la señal: `c == 20` con 4 bits, o `c < 0` sin signo.
+    fn warn_fixed_comparison(&mut self, op: BinOp, a: &Ir, b: &Ir, (signed, literal): (bool, bool), loc: Loc) {
+        let (Some(k), Some((lo, hi))) = (fold::as_const(b).and_then(Bits::try_u64), fold::range(a)) else { return };
+        if fold::as_const(a).is_some() || signed && !(fold::is_positive(a) && fold::is_positive(b)) {
+            return;
+        }
+        let result = match op {
+            BinOp::Eq if k < lo || k > hi => false,
+            BinOp::Ne if k < lo || k > hi => true,
+            // Con un parámetro suele ser una comprobación genérica (`dir < PROFUNDIDAD`), no un descuido.
+            BinOp::Lt | BinOp::Ge if literal && k <= lo => op == BinOp::Ge,
+            BinOp::Gt | BinOp::Le if literal && k >= hi => op == BinOp::Le,
+            BinOp::Lt | BinOp::Ge if literal && k > hi => op == BinOp::Lt,
+            _ => return,
+        };
+        let why = if k == 0 {
+            "sin 'signed', una señal nunca es negativa".to_string()
+        } else {
+            format!("la señal solo llega a {hi}; ¿le faltan bits?")
+        };
+        let result = if result { "siempre cierta" } else { "siempre falsa" };
+        self.diags.warn("CONST_COMPARE", format!("esta comparación es {result}: {why}"), loc);
+    }
+
     fn elab_binary(&mut self, scope: ScopeId, op: BinOp, a: &Expr<'s>, b: &Expr<'s>, ty: Ty, loc: Loc) -> R<Ir> {
         if let Some(bin) = is_context_binary(op) {
             let (a, b) = (self.elab(scope, a, ty)?, self.elab(scope, b, ty)?);
@@ -509,7 +543,12 @@ impl<'s> Elab<'_, 's, '_> {
         }
         if let Some((unsigned, signed)) = comparison(op) {
             let t = unify(self.type_of(scope, a)?, self.type_of(scope, b)?);
+            let literal = matches!(b.kind, ExprKind::Num(_));
+            let declared = self.is_named_constant(scope, b);
             let (a, b) = (self.elab(scope, a, t)?, self.elab(scope, b, t)?);
+            if declared && self.mode == Mode::Run {
+                self.warn_fixed_comparison(op, &a, &b, (t.signed, literal), loc);
+            }
             let bit = fold::binary(if t.signed { signed } else { unsigned }, a, b);
             return Ok(fold::resize(bit, ty.width, false));
         }

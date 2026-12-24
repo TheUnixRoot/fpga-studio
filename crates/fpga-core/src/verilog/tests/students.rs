@@ -173,6 +173,32 @@ endmodule\n";
 }
 
 #[test]
+fn comparisons_and_branches_that_never_happen() {
+    let t = |s: &str| body(&format!("parameter MAX = 20; {s}"));
+    only(&t("always @* q = v == MAX;"), "CONST_COMPARE", 3, 37, "solo llega a 15");
+    only(&t("always @* q = v - 1 < 0;"), "CONST_COMPARE", 3, 41, "nunca es negativa");
+    only(&t("always @* q = v >= 0;"), "CONST_COMPARE", 3, 37, "siempre cierta");
+    only(&t("always @* case (v) 1: q = a; 2, 1: q = b; default: q = 0; endcase"), "CASE_REPEATED", 3, 53, "línea 3");
+    // Comprobaciones genéricas, sumas que sí llegan, números con signo y decodificadores en un bucle.
+    clean(&t("always @* q = v < MAX;"));
+    clean(&t("always @* q = v + 1 == 16;"));
+    clean(&t("wire signed [3:0] s = v; always @* q = s < 0 || s == -3;"));
+    clean(&t("integer i; always @* begin q = 0; for (i = 0; i < 20; i = i + 1) if (v == i) q = a; end"));
+    clean(&t("always @* casez (v) 4'b1???: q = a; 4'b01??: q = b; default: q = 0; endcase"));
+}
+
+#[test]
+fn text_that_does_not_belong_in_a_module() {
+    only("library ieee;\nuse ieee.std_logic_1164.all;", "SYNTAX", 1, 1, "VHDL");
+    only("module t(input a, output y); assign y = a; endmodule;", "SYNTAX", 1, 53, "sobra este ';'");
+    only("`define N 4\nmodule t(input [N-1:0] a, output y); assign y = ^a; endmodule", "UNDECLARED", 2, 17, "`N");
+    only(&body("always @* w = 4b'0110;"), "SYNTAX", 3, 15, "4'b...");
+    only(&body("reg [7:0] m [0:3]; initial $readmemh(\"m.hex\", m);"), "UNSUPPORTED", 3, 28, "en el 'initial'");
+    only(&body("always @(posedge clk) begin inv u(a, q); end"), "SYNTAX", 3, 33, "fuera del bloque");
+    only(&body("generate for (i = 0; i < 2; i = i + 1) begin : g end endgenerate"), "UNDECLARED", 3, 15, "'genvar i;'");
+}
+
+#[test]
 fn division_is_noted_once() {
     let src = body("always @* begin w = v / 3; q = v % 10 > 4; end wire [3:0] n = v / 4; wire m = ^n;");
     let (_, w) = compile(&src);

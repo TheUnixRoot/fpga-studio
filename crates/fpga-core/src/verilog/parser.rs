@@ -32,7 +32,19 @@ pub fn parse<'s>(toks: Vec<Token<'s>>, top: Option<&str>, diags: &mut Diags) -> 
                 modules.push(m);
             }
         } else {
-            let _ = p.unexpected::<()>("'module'");
+            let msg = match p.peek() {
+                Tok::Ident(w) | Tok::Kw(w)
+                    if ["library", "use", "entity", "architecture"].contains(&w.to_lowercase().as_str()) =>
+                {
+                    Some("esto parece VHDL: aquí solo se admite Verilog")
+                }
+                Tok::Op(";") => Some("sobra este ';': 'endmodule' no lo lleva"),
+                _ => None,
+            };
+            let _ = match msg {
+                Some(msg) => p.diags.error::<()>("SYNTAX", msg, p.loc()),
+                None => p.unexpected("'module'"),
+            };
             while p.peek() != Tok::Eof && !p.is("module") {
                 p.bump();
             }
@@ -1050,6 +1062,10 @@ impl<'s> Parser<'s, '_> {
         let lhs = self.primary()?;
         let blocking = self.is("=");
         if !blocking && !self.is("<=") {
+            if let (Tok::Ident(_), Tok::Op("(")) = (self.peek(), self.peek_at(1)) {
+                let msg = "las instancias de módulos no van dentro de un 'always': sácala fuera del bloque";
+                return self.diags.error("SYNTAX", msg, self.loc());
+            }
             if let (Tok::Op(op @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>")), Tok::Op(next)) =
                 (self.peek(), self.peek_at(1))
             {
@@ -1074,7 +1090,13 @@ impl<'s> Parser<'s, '_> {
 
     fn system_task(&mut self, name: &str, loc: Loc) -> R<StmtKind<'s>> {
         if !IGNORED_TASKS.contains(&name) {
-            return self.unsupported(format!("la tarea del sistema '{name}' no está soportada"));
+            let hint = match name {
+                "$readmemh" | "$readmemb" => {
+                    ": aquí no hay ficheros; escribe los valores en el 'initial', p. ej. 'rom[0] = 8'h3F;'"
+                }
+                _ => "",
+            };
+            return self.unsupported(format!("la tarea del sistema '{name}' no está soportada{hint}"));
         }
         self.bump();
         if self.eat("(") {

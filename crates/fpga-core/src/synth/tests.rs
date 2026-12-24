@@ -676,11 +676,21 @@ fn random_design(seed: u64) -> Design {
             let (x, y) = (write(&mut g), write(&mut g));
             let y = when(g.expr(1, 1), y, None);
             body.push(when(g.expr(1, 1), x, Some(y)));
+            // Otra escritura en el mismo flanco: la memoria se convierte en registros.
+            if g.rng.chance(40) {
+                body.push(write(&mut g));
+            }
         }
         let reset = g.rng.chance(50).then(|| {
             let n = if g.rng.chance(50) { 1 } else { 2 };
             let body = pair.iter().take(n).map(|&(s, w)| set(at(s, 0, w), Expr::constant(g.rng.bits(w)), mode(s)));
-            let body = Box::new(Stmt::Block(body.collect()));
+            let mut body: Vec<Stmt> = body.collect();
+            if let (Some(&(mem, width, depth)), true) = (g.mems.first(), first == regs[0].0 && g.rng.chance(30)) {
+                let addr = c(addr_bits(depth), g.rng.below(depth as u64));
+                let word = Expr::constant(g.rng.bits(width));
+                body.push(set(LValue::Mem { mem, addr, lsb: 0, width }, word, false));
+            }
+            let body = Box::new(Stmt::Block(body));
             AsyncReset { edge: Edge { sig: rst, bit: 0, posedge: g.rng.chance(50) }, body }
         });
         b.seq_reset(reset, Stmt::Block(body));

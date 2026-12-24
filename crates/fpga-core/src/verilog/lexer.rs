@@ -267,7 +267,9 @@ pub fn tokenize<'s>(src: &'s str, diags: &mut Diags) -> Vec<Token<'s>> {
         let _ = lx.diags.error::<()>("SYNTAX", "`ifdef sin su `endif", loc);
     }
     lx.out.push(Token { tok: Tok::Eof, loc: cur.at });
-    lx.out
+    let Lexer { diags, out, macros, .. } = lx;
+    diags.macros = macros.keys().map(|k| k.to_string()).collect();
+    out
 }
 
 impl<'s> Lexer<'s, '_> {
@@ -374,7 +376,14 @@ impl<'s> Lexer<'s, '_> {
                 return self.push(Tok::Real(cur.text.get(start..cur.pos).unwrap_or("")), loc);
             } else if is_ident_start(next as char) {
                 let rest = cur.take_while(is_ident_char);
-                let msg = match rest.strip_prefix(['x', 'X']).filter(|_| digits == "0") {
+                let hex = rest.strip_prefix(['x', 'X']).filter(|_| digits == "0");
+                let swapped = matches!(rest, "b" | "o" | "d" | "h") && cur.byte(0) == b'\'';
+                if swapped {
+                    // Se salta el resto para no notificar también el apóstrofo suelto.
+                    cur.take_while(|c| c == '\'' || is_ident_char(c));
+                }
+                let msg = match hex {
+                    _ if swapped => format!("la base va detrás del apóstrofo: {digits}'{rest}..."),
                     Some(hex) => format!("en Verilog no existe '0x{hex}': escribe el ancho y la base, p. ej. 8'h{hex}"),
                     None => "número mal formado: contiene letras (¿falta la base, p. ej. 8'h...?)".to_string(),
                 };

@@ -20,6 +20,7 @@ mod tests;
 
 use crate::design::{limits, Design};
 use crate::error::{Diagnostic, Loc, Stage};
+use std::collections::HashSet;
 
 const MAX_ERRORS: usize = 50;
 const MAX_WARNINGS: usize = 200;
@@ -37,6 +38,8 @@ struct Diags {
     warnings: usize,
     /// Un límite o el máximo de errores obliga a abandonar.
     fatal: bool,
+    /// Macros definidas en el fuente: quien olvida el acento grave las usa como si fueran nombres.
+    macros: HashSet<String>,
 }
 
 impl Diags {

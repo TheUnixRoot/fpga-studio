@@ -161,7 +161,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
             }
             let driver = self.mems[mem].driver;
             if driver != 0 && driver != self.proc.driver {
-                self.multidriven(id.name.to_string(), driver, id.loc);
+                self.multidriven(id.name.to_string(), true, driver, id.loc);
             }
             self.mems[mem].driver = self.proc.driver;
         }
@@ -541,6 +541,19 @@ impl<'a, 's> Elab<'a, 's, '_> {
         Ok((subject, all))
     }
 
+    /// Dos ramas con el mismo valor: la segunda no se ejecuta nunca.
+    fn warn_repeated(&mut self, arms: &[CaseArm<'s>], patterns: &[Vec<CasePattern>]) {
+        let mut seen: HashMap<(&Bits, &Option<Bits>), u32> = HashMap::new();
+        let locs = arms.iter().flat_map(|a| a.patterns.iter().map(|p| p.loc));
+        for (p, loc) in patterns.iter().flatten().zip(locs) {
+            let Some(value) = fold::as_const(&p.value) else { continue };
+            if let Some(line) = seen.insert((value, &p.mask), loc.line) {
+                let msg = format!("este valor ya está en la rama de la línea {line}, que es la que se ejecuta");
+                self.diags.warn("CASE_REPEATED", msg, loc);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn case_stmt(
         &mut self,
@@ -553,6 +566,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
         out: &mut Vec<IrStmt>,
     ) -> R<()> {
         let (subject, patterns) = self.case_values(scope, kind, subject, arms)?;
+        self.warn_repeated(arms, &patterns);
         self.flush_pre(out);
         if let Some(hit) = static_arm(&subject, &patterns) {
             let taken = hit.and_then(|i| arms.get(i)).map(|a| &a.body).or(default);

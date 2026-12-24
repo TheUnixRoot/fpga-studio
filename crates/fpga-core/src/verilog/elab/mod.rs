@@ -305,7 +305,8 @@ fn choose_top<'a, 's>(modules: &'a [Module<'s>], top: Option<&str>, diags: &mut 
         let loc = modules.last().map_or(Loc::default(), |m| m.name.loc);
         return diags.error("RECURSION", "todos los módulos se instancian entre sí: no hay módulo superior", loc);
     };
-    if roots.len() > 1 {
+    // Con un módulo repetido, que ya es un error, este aviso solo estorbaría.
+    if roots.len() > 1 && diags.errors == 0 {
         let others: Vec<&str> = roots.iter().map(|m| m.name.name).filter(|n| *n != best.name.name).take(20).collect();
         let msg = format!(
             "se usa '{}' como módulo superior; nadie instancia tampoco a: {}. Si no es el correcto, conéctalos o borra \
@@ -393,6 +394,9 @@ impl<'a, 's> Elab<'a, 's, '_> {
             }
             None => {
                 let hint = match self.similar(scope, id.name) {
+                    _ if self.diags.macros.contains(id.name) => {
+                        format!(": es una macro de `define y se usa con acento grave, `{}", id.name)
+                    }
                     Some(s) => format!(" (¿querías decir '{s}'?)"),
                     None => ": decláralo antes con 'wire' o 'reg' y su rango de bits".to_string(),
                 };
@@ -781,8 +785,9 @@ impl<'a, 's> Elab<'a, 's, '_> {
     }
 
     fn gen_for(&mut self, scope: ScopeId, h: &ForHeader<'s>, body: &'a GenBlock<'s>, loc: Loc) -> R<()> {
-        if !matches!(self.lookup(scope, h.var)?.0, Entity::Genvar) {
-            let msg = format!("la variable '{}' de un 'for' de generate debe declararse con 'genvar'", h.var.name);
+        if !matches!(self.find(scope, h.var.name), Some((Entity::Genvar, _))) {
+            let msg =
+                format!("la variable '{0}' de un 'for' de generate debe declararse antes: 'genvar {0};'", h.var.name);
             return self.error("UNDECLARED", msg, h.var.loc);
         }
         let label = match body.name {
@@ -1010,16 +1015,20 @@ impl<'a, 's> Elab<'a, 's, '_> {
             }
         }
         if let Some(other) = clash {
-            self.multidriven(self.design.signals[sig].name.clone(), other, loc);
+            self.multidriven(self.design.signals[sig].name.clone(), false, other, loc);
         }
     }
 
-    fn multidriven(&mut self, name: String, other: u32, loc: Loc) {
+    fn multidriven(&mut self, name: String, is_memory: bool, other: u32, loc: Loc) {
         let line = self.driver_locs.get(other as usize).map_or(0, |l| l.line);
         let msg = if other == DRIVER_PORT {
             format!("'{name}' es un puerto de entrada: no se puede asignar dentro del módulo")
         } else {
-            format!("'{name}' tiene varios controladores: ya se asigna en la línea {line}")
+            let what = if is_memory { "la memoria" } else { "la señal" };
+            format!(
+                "{what} '{name}' ya se asigna en la línea {line}: solo puede recibir valor de un 'always', un 'assign' o \
+                 una instancia. Reúne todas sus asignaciones en el mismo bloque"
+            )
         };
         let _ = self.error::<()>("MULTIDRIVEN", msg, loc);
     }
