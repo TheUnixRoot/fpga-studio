@@ -3,7 +3,7 @@
 import { backToVerilog, editCode, editPcf, synthesize } from './design.js';
 import { diagnosticItem, fileOf } from './diagnostics.js';
 import { CodeEditor } from './editor.js';
-import { diagnostics, emit, isDirty, on, save, state } from './store.js';
+import { currentExample, diagnostics, emit, isDirty, on, save, state } from './store.js';
 import { h, icon, integer, Tabs } from './ui.js';
 
 const MAX_PREVIEW = 40_000;
@@ -51,6 +51,7 @@ export function mountSources(root, collapseButton) {
   root.append(h('div', { class: 'tabs-row' }, tabs.list, collapseButton), panels.verilog, panels.pcf, panels.json);
 
   on('replaced', loadTexts);
+  on('tab', () => tabs.select(state.leftTab));
   on('design', () => {
     showMarks();
     showAutoPins();
@@ -110,14 +111,14 @@ const relevant = (file) => active.filter((d) => fileOf(d) === file && !(state.ne
 
 function showMarks() {
   active = state.failure || !isDirty() ? diagnostics() : [];
-  for (const file of ['verilog', 'pcf']) editors[file].setMarks(relevant(file));
+  for (const file of ['verilog', 'pcf']) editors[file].setMarks(state.outdated ? [] : relevant(file));
   showProblems();
 }
 
 function showProblems() {
   for (const file of ['verilog', 'pcf']) {
     const list = relevant(file).filter((d) => d.severity !== 'info');
-    problems[file].replaceChildren(...list.map((d) => diagnosticItem(d, goToDiagnostic)));
+    problems[file].replaceChildren(...list.map((d) => diagnosticItem(d, hasPlace(d) ? goToDiagnostic : null)));
     tabs.badge(file, list.length, list.some((d) => d.severity === 'error') ? 'error' : 'warning');
   }
 }
@@ -127,24 +128,31 @@ function showAutoPins() {
   const empty = editors.pcf.value.trim() === '';
   autoPins.hidden = !empty;
   if (!empty) return;
-  autoPins.replaceChildren('Vacío: los pines se asignan por el nombre de cada puerto. ');
-  if (state.report && !state.failure) {
-    autoPins.append(
-      h('button', {
-        type: 'button', class: 'link',
-        onclick: () => {
-          editors.pcf.value = state.report.pcf;
-          editPcf(editors.pcf.value);
-        },
-      }, 'Copiar aquí la asignación automática'),
-    );
-  }
+  const example = currentExample();
+  const fill = (label, pcf) =>
+    h('button', {
+      type: 'button', class: 'link',
+      onclick: () => {
+        editors.pcf.value = pcf;
+        editPcf(editors.pcf.value);
+      },
+    }, label);
+  autoPins.replaceChildren(
+    h('p', {}, 'Vacío: los pines se asignan por el nombre de cada puerto.'),
+    ...[
+      state.report && !isDirty() && !state.failure && fill('Copiar aquí la asignación automática', state.report.pcf),
+      example && fill(`Copiar los del ejemplo «${example.title}»`, example.pcf),
+    ].filter(Boolean),
+  );
 }
+
+/** Si `goToDiagnostic` puede llevar a algún sitio. */
+export const hasPlace = (d) => !state.outdated && Boolean(d.line) && fileOf(d) !== null && !(state.netlist && fileOf(d) === 'verilog');
 
 /** Abre el fichero del diagnóstico en su línea. */
 export function goToDiagnostic(d) {
   const file = fileOf(d);
-  if (!d.line || !file || (state.netlist && file === 'verilog')) return;
+  if (!hasPlace(d)) return;
   if (!state.layout.leftOpen) {
     state.layout.leftOpen = true;
     emit('layout');

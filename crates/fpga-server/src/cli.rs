@@ -332,11 +332,12 @@ fn sim(a: &SimArgs) -> Result<(), Failure> {
                 core_isa.ok_or_else(|| "indique --isa mips|arm: el diseño no es un soft-core conocido".to_string())?
             }
         };
-        let (_, depth) = bench
+        let (width, depth) = bench
             .memory_shape(&a.memory)
             .ok_or_else(|| format!("el diseño no tiene ninguna memoria llamada '{}'", a.memory))?;
         let program = softcore_asm::assemble(isa, &read(p)?, depth as usize)
-            .map_err(|diagnostics| Failure { message: "el programa no se puede ensamblar".into(), diagnostics })?;
+            .and_then(|p| p.check_loadable(width).map(|()| p))
+            .map_err(|diagnostics| Failure { message: "el programa no se puede cargar".into(), diagnostics })?;
         bench.load_program(&a.memory, &program.words).map_err(err)?;
     }
     if a.buttons > 31 {

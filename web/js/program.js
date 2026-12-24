@@ -2,15 +2,15 @@
 
 import * as api from './api.js';
 import { diagnosticItem } from './diagnostics.js';
-import { loadExample, synthesize } from './design.js';
+import { goToDiagnostic } from './sources.js';
+import { dropProgram, loadExample, synthesize } from './design.js';
 import { CodeEditor } from './editor.js';
-import { MemoryGrid } from './memory-grid.js';
+import { wordAddress, MemoryGrid } from './memory-grid.js';
 import { enqueue, refresh, reportFailure, setAuto, setSim } from './sim.js';
-import { on, save, state } from './store.js';
-import { confirmDialog, emptyState, h, icon, integer } from './ui.js';
+import { emit, on, save, state } from './store.js';
+import { confirmDialog, dismissNotice, emptyState, h, icon, integer } from './ui.js';
 
 const MODES = { mips: 'Mini-MIPS32', arm: 'Mini-ARM32', hex: 'Hex crudo' };
-const HEX_START = '// Una palabra por línea o separadas por espacios, p. ej.:\n// 0x2008000A 0xAC0800FC\n';
 const MAX_ROWS = 1024;
 
 export function programView() {
@@ -29,14 +29,18 @@ export function programView() {
     onchange: () => {
       target = memorySelect.value;
       chooseMode(mode);
-      loadListing();
+      showContents();
     },
   });
-  const modeSelect = h('select', { class: 'small-field', 'aria-label': 'Modo', onchange: () => chooseMode(modeSelect.value) });
+  const modeSelect = h('select', { class: 'small-field', 'aria-label': 'Modo', onchange: () => {
+    chooseMode(modeSelect.value);
+    if (mode === 'hex') showContents();
+  } });
   const presetSelect = h('select', { class: 'small-field', 'aria-label': 'Programa de ejemplo', title: 'Programa de ejemplo', onchange: () => choosePreset(presetSelect.value) });
-  const loadButton = h('button', { type: 'button', class: 'btn small primary push', title: 'Ctrl+Intro en el editor', onclick: load }, icon('memory'), 'Ensamblar y cargar en BRAM');
+  const readButton = h('button', { type: 'button', class: 'btn small', title: 'Sustituye el texto del editor por lo que contiene ahora la memoria', onclick: readContents }, 'Traer contenido actual');
+  const loadButton = h('button', { type: 'button', class: 'btn small primary push', title: 'Ctrl+Intro en el editor', onclick: load });
   const editor = new CodeEditor({
-    language: 'hex', label: 'Programa', hint: 'Ctrl+Intro: ensamblar y cargar', onSubmit: load,
+    language: 'hex', label: 'Programa', hint: 'Ctrl+Intro: cargar en BRAM', onSubmit: load,
     onChange: (text) => {
       state.asm[mode].source = text;
       save();
@@ -77,9 +81,11 @@ export function programView() {
       grid.node,
     ),
   );
-  const tools = h('div', { class: 'toolbar' }, h('label', { class: 'field' }, h('span', { class: 'muted' }, 'Memoria'), memorySelect), modeSelect, presetSelect, loadButton);
+  const tools = h('div', { class: 'toolbar' }, h('label', { class: 'field' }, h('span', { class: 'muted' }, 'Memoria'), memorySelect), modeSelect, presetSelect, readButton, loadButton);
   const message = h('div', { class: 'panel', hidden: true });
-  const panel = h('div', { class: 'panel' }, tools, body, message);
+  /** Memorias del diseño que la síntesis ha hecho con registros y por eso no se pueden elegir aquí. */
+  const registers = h('details', { class: 'as-registers', hidden: true });
+  const panel = h('div', { class: 'panel' }, tools, registers, body, message);
 
   // ---------------------------------------------------------------- Selección
   const shape = (name) => design?.memories.find((m) => m.name === name);
@@ -91,7 +97,9 @@ export function programView() {
     modeSelect.replaceChildren(...Object.entries(MODES).map(([id, name]) => h('option', { value: id, disabled: id !== 'hex' && !wide, selected: id === mode }, name)));
     modeSelect.title = wide ? '' : 'Los programas en ensamblador necesitan una memoria de 32 bits';
     const [first] = presets();
-    state.asm[mode] ??= { source: first?.source ?? HEX_START, preset: first?.id ?? null };
+    state.asm[mode] ??= { source: first?.source ?? '', preset: first?.id ?? null };
+    loadButton.replaceChildren(icon('memory'), mode === 'hex' ? 'Cargar en BRAM' : 'Ensamblar y cargar en BRAM');
+    readButton.hidden = mode !== 'hex';
     presetSelect.hidden = presets().length === 0;
     presetSelect.replaceChildren(...presets().map((p) => h('option', { value: p.id, selected: p.id === state.asm[mode].preset }, p.title)));
     editor.setLanguage(mode);
@@ -121,6 +129,30 @@ export function programView() {
     showCurrent();
   }
 
+  // ---------------------------------------------------------------- Hexadecimal
+  /** El texto hexadecimal es del usuario, no el que se rellenó a partir de una memoria. */
+  const hexEdited = () => state.asm.hex.source.trim() !== '' && state.asm.hex.source !== state.asm.hex.filled;
+
+  function fillHex(memory) {
+    const text = hexText(memory, state.sim?.cycle ?? 0);
+    Object.assign(state.asm.hex, { source: text, filled: text });
+    editor.value = text;
+    problems.replaceChildren();
+    save();
+    showCurrent();
+  }
+
+  async function readContents() {
+    const accepted = !hexEdited() || (await confirmDialog({
+      title: '¿Descartar tus datos?',
+      text: `El contenido actual de «${target}» sustituirá lo que has escrito en el editor.`,
+      accept: 'Descartar y traer',
+    }));
+    if (!accepted) return;
+    state.asm.hex.source = '';
+    await showContents();
+  }
+
   // ---------------------------------------------------------------- Ensamblado
   async function load() {
     if (busy || !design || state.busy) return;
@@ -132,11 +164,16 @@ export function programView() {
       await enqueue(async () => {
         const r = await api.post('/bram/load', { memory, mode, source, bram: state.watched });
         grid.forget();
+        const { width, depth } = shape(memory);
+        state.program = { memory, width, depth, mode, source, design: design.design };
+        state.programWords = r.words;
+        dismissNotice('program');
+        save();
         listing = { memory, words: r.words, source };
         showListing();
         setSim(r.state);
         editor.setMarks([]);
-        problems.replaceChildren(h('li', { class: 'loaded' }, icon('check'), `${integer(r.words.length)} palabras cargadas en ${memory}. El diseño vuelve al ciclo 0: avanza el reloj para ejecutarlo.`));
+        problems.replaceChildren(h('li', { class: 'loaded' }, icon('check'), `${r.words.length === 1 ? '1 palabra cargada' : `${integer(r.words.length)} palabras cargadas`} en ${memory}${r.words.length < shape(memory).depth ? ' y el resto a 0' : ''}. El diseño vuelve al ciclo 0: avanza el reloj para ejecutarlo.`));
       });
     } catch (e) {
       if (e instanceof api.ApiError && e.status !== 409) {
@@ -150,17 +187,21 @@ export function programView() {
   }
 
   // ---------------------------------------------------------------- Listado
-  /** Contenido actual de la memoria elegida, sin haber cargado nada desde aquí. */
-  async function loadListing() {
+  /** Muestra el contenido actual de la memoria elegida; en hexadecimal, también en el editor si está sin tocar. */
+  async function showContents() {
     if (!design || !target) return;
     const memory = target;
     try {
       const { memory: m } = await enqueue(() => api.get('/sim/state', { bram: memory }));
       if (memory !== target || !m) return;
-      listing = { memory, words: m.words.map((hex, i) => ({ hex, asm: m.asm?.[i] ?? null })), source: null };
+      // Si es el programa que se cargó, cada palabra conserva su línea del código.
+      const loaded = state.program?.memory === memory ? state.programWords : null;
+      const line = (hex, i) => (loaded?.[i]?.hex === hex ? loaded[i].line : null);
+      listing = { memory, words: m.words.map((hex, i) => ({ hex, asm: m.asm?.[i] ?? null, line: line(hex, i) })), source: loaded && state.program.source };
       showListing();
+      if (mode === 'hex' && !hexEdited()) fillHex(m);
     } catch (e) {
-      reportFailure(e, loadListing);
+      reportFailure(e, showContents);
     }
   }
 
@@ -168,9 +209,8 @@ export function programView() {
     const { memory, words } = listing;
     const used = Math.min(MAX_ROWS, words.findLastIndex((w) => /[^0]/.test(w.hex)) + 1);
     const visible = words.slice(0, Math.max(used, Math.min(8, words.length)));
-    const bytes = shape(memory)?.width === 32 ? 4 : 1;
     rows = visible.map((w, i) =>
-      h('tr', {}, h('td', {}, (i * bytes).toString(16).toUpperCase().padStart(3, '0')), h('td', {}, w.hex.toUpperCase()), h('td', { class: 'asm', title: w.asm ?? '' }, w.asm ?? '')),
+      h('tr', {}, h('td', {}, wordAddress(i, shape(memory).width)), h('td', {}, w.hex.toUpperCase()), h('td', { class: 'asm' }, w.asm ?? '')),
     );
     listBody.replaceChildren(...rows);
     listTable.classList.toggle('plain', words[0]?.asm == null);
@@ -196,7 +236,7 @@ export function programView() {
         else if (bottom > listScroll.scrollTop + listScroll.clientHeight) listScroll.scrollTop = bottom - listScroll.clientHeight / 2;
       }
     }
-    editor.setExecLine((listing?.source === editor.value && listing?.words[index]?.line) || 0);
+    editor.setExecLine((listing?.source === editor.value && state.program?.mode === mode && listing?.words[index]?.line) || 0);
   }
 
   // ---------------------------------------------------------------- Diseño y simulación
@@ -210,6 +250,7 @@ export function programView() {
     listBody.replaceChildren();
     grid.forget();
     const names = r?.memories.map((m) => m.name) ?? [];
+    showRegisters(names.length === 0);
     showEmpty(names.length === 0);
     if (!names.length) {
       state.watched = null;
@@ -222,13 +263,36 @@ export function programView() {
     memorySelect.replaceChildren(...options(target));
     watch.replaceChildren(...options(state.watched));
     chooseMode(r.softcore?.isa ?? 'hex');
-    if (!panel.hidden) loadListing();
+    if (!panel.hidden) showContents();
+  }
+
+  const converted = () => (design?.diagnostics ?? []).filter((d) => d.code === 'MEM_AS_REGS');
+
+  function showRegisters(open) {
+    const notes = converted();
+    registers.hidden = notes.length === 0;
+    registers.open = open;
+    registers.replaceChildren(
+      h('summary', {}, open ? 'Por qué las memorias de este diseño no usan BRAM' : 'Falta alguna memoria: la síntesis la ha hecho con registros, no con BRAM. Ver por qué'),
+      h('ul', {}, notes.map((d) => diagnosticItem(d, state.netlist ? null : goToDiagnostic))),
+    );
   }
 
   function showEmpty(empty) {
     tools.hidden = body.hidden = empty;
     message.hidden = !empty;
     if (!empty) return;
+    if (converted().length > 0) {
+      const toWaves = () => {
+        state.centreTab = 'waves';
+        emit('tab');
+      };
+      message.replaceChildren(
+        emptyState('memory', 'Las memorias de este diseño son registros', 'No hay ningún bloque BRAM que programar ni que mostrar aquí. Cada palabra es un grupo de biestables: la verás como una señal más, con su índice, en el analizador lógico.',
+          h('button', { type: 'button', class: 'btn primary', onclick: toWaves }, 'Abrir el analizador lógico')),
+      );
+      return;
+    }
     const cpu = (id, text, primary) => h('button', { type: 'button', class: `btn${primary ? ' primary' : ''}`, onclick: () => loadExample(id) }, text);
     message.replaceChildren(
       design
@@ -246,7 +310,16 @@ export function programView() {
     if (m) grid.show(m, state.sim.cycle);
   }
 
+  /** Tras sintetizar: el programa cargado antes sigue en su memoria. */
+  function showRestored() {
+    if (!state.programWords || shape(state.program.memory) === undefined) return;
+    problems.replaceChildren(h('li', { class: 'loaded' }, icon('check'),
+      h('span', {}, `Tu programa se ha vuelto a cargar en ${state.program.memory} después de sintetizar. `,
+        h('button', { type: 'button', class: 'link', onclick: dropProgram }, 'Usar el contenido del diseño'))));
+  }
+
   on('design', loadDesign);
+  on('program', showRestored);
   on('sim', receive);
   showEmpty(true);
 
@@ -255,8 +328,21 @@ export function programView() {
     options: () => (state.watched ? { bram: state.watched } : {}),
     show() {
       if (state.watched) watch.value = state.watched;
-      if (design?.memories.length && !listing) loadListing();
+      if (design?.memories.length && !listing) showContents();
       receive();
     },
   };
+}
+
+/** Contenido de una memoria como texto que se puede editar y volver a cargar; sin los ceros del final. */
+function hexText({ name, width, words, asm }, cycle) {
+  const used = Math.max(1, words.findLastIndex((w) => /[^0]/.test(w)) + 1);
+  const all = words.slice(0, used).map((w) => w.toUpperCase());
+  const perLine = asm ? 1 : width > 16 ? 4 : width > 4 ? 8 : 16;
+  const lines = [
+    `// ${name} en el ciclo ${cycle}: ${words.length} palabras de ${width} bits en hexadecimal.`,
+    '// Separa las palabras con espacios o saltos de línea; las que falten al final valdrán 0.',
+  ];
+  for (let i = 0; i < used; i += perLine) lines.push(all.slice(i, i + perLine).join(' ') + (asm ? `  // ${asm[i]}` : ''));
+  return `${lines.join('\n')}\n`;
 }

@@ -71,7 +71,10 @@ impl fmt::Display for ResourceOverflow {
             .resources
             .iter()
             .filter(|r| r.overflow)
-            .map(|r| format!("{} {}/{} ({:.0} %)", r.kind, r.used, r.available, r.percent.max(101.0)))
+            .map(|r| {
+                let name = if r.kind == "IO" { "E/S" } else { r.kind };
+                format!("{name} {}/{} ({:.0} %)", r.used, r.available, r.percent.max(101.0))
+            })
             .collect();
         write!(f, "El diseño no cabe en {}: {}. ", self.device, over.join(", "))?;
         match &self.suggestion {

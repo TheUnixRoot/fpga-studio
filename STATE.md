@@ -8,7 +8,7 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H2 · Chips, P&R, STA, VCD
 - [x] H3 · Placa, soft-cores, ensamblador, ejemplos
 - [x] H4 · Servidor axum + API + CLI
-- [ ] H5 · Interfaz web
+- [x] H5 · Interfaz web
 - [ ] H6 · Docker, Windows, CI
 - [ ] H7 · Revisión adversarial, verificación, README, DONE.flag
 
@@ -44,3 +44,12 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 14. **Mensajes para principiantes**: un error de sintaxis debe decir qué falta y dónde se abrió; las palabras de
     SystemVerilog, C o VHDL tienen consejo propio (`verilog/tests/students.rs`), igual que las instrucciones ausentes de
     los mini-procesadores y los `.pcf` de otros fabricantes.
+15. **Identidad del diseño en la API**: `design` (turno de la síntesis) va en el informe y en cada respuesta de simulación;
+    si no coincide, la interfaz pide el informe nuevo en vez de pintar datos de otro diseño. `tag` es una huella de la
+    fuente que elige el cliente y se devuelve tal cual. `clocks` lista los relojes. Los nombres de net son únicos (`~2`).
+16. **Interfaz**: una sesión por pestaña (también si se duplica); al resintetizar se conservan los mandos y se recarga el
+    último programa si su memoria sigue existiendo. Los pines del ejemplo sin tocar se descartan, con aviso, si el
+    Verilog ya no encaja con ellos; los editados por la persona nunca se cambian.
+17. **`/api/bram/load`** rechaza programas vacíos (`ASM_EMPTY`) y palabras más anchas que la memoria (`ASM_WIDTH`) sin
+    tocar su contenido. Límite conocido: no se pueden cargar memorias de más de 32 bits de ancho.
+18. **Presupuesto de trabajo** único para todas las pasadas de `synth`; la cola de síntesis espera como mucho 60 s (503).

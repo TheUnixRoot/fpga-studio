@@ -42,7 +42,7 @@
 .problems { flex: none; max-height: 34%; overflow: auto; border-top: 1px solid var(--line); background: var(--bg1); }
 .problems:empty { display: none; }
 .problems .none { padding: 5px 10px; color: var(--tx3); font-size: 12px; }
-.pcf-auto { flex: none; padding: 8px 10px; font-size: 12px; color: var(--tx2); border-top: 1px solid var(--line); background: var(--bg1); }
+.pcf-auto { flex: none; display: grid; gap: 4px; justify-items: start; padding: 8px 10px; font-size: 12px; color: var(--tx2); border-top: 1px solid var(--line); background: var(--bg1); }
 
 .netlist-info { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; padding: 10px; border-bottom: 1px solid var(--line); }
 .netlist-info dt { color: var(--tx3); }

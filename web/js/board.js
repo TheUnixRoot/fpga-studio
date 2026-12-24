@@ -3,7 +3,7 @@
 import { bitRange, pinValue, portName } from './chip-model.js';
 import { synthesize } from './design.js';
 import { setInputs } from './sim.js';
-import { isDirty, isEdited, on, state } from './store.js';
+import { currentExample, isDirty, isEdited, on, state } from './store.js';
 import { ellipsis, emptyState, h, integer, setText, toggle, uid } from './ui.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -72,9 +72,11 @@ export function boardView() {
     );
     return { i, pin: `SW[${i}]`, node };
   });
-  const setSwitch = (i, v) => {
+  /** Pone en `v` los interruptores de `a` a `b`, en cualquier orden. */
+  const setSwitches = (a, b, v) => {
     const { switches: old } = state.inputs;
-    const next = v ? old | (1 << i) : old & ~(1 << i);
+    const mask = (2 << Math.max(a, b)) - (1 << Math.min(a, b));
+    const next = v ? old | mask : old & ~mask;
     if (next !== old) setInputs({ switches: next });
   };
   const isOn = (i) => ((state.inputs.switches >> i) & 1) === 1;
@@ -83,18 +85,24 @@ export function boardView() {
   const row = (name, controls, brackets) => h('div', { class: 'bank-row' }, h('span', { class: 'silk' }, name), controls, brackets);
   // Arrastrar por la fila pone todos los interruptores en la posición del primero.
   let painting = null;
+  let painted = 0;
   const switchAt = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest('.switch');
   bank.addEventListener('pointerdown', (e) => {
     const node = switchAt(e);
     if (e.button !== 0 || !node) return;
     const i = Number(node.dataset.i);
     painting = !isOn(i);
-    setSwitch(i, painting);
+    painted = i;
+    setSwitches(i, i, painting);
     bank.setPointerCapture(e.pointerId);
   });
   bank.addEventListener('pointermove', (e) => {
     const node = painting === null || e.buttons !== 1 ? null : switchAt(e);
-    if (node) setSwitch(Number(node.dataset.i), painting);
+    if (!node) return;
+    // Un movimiento rápido se salta interruptores entre dos eventos.
+    const i = Number(node.dataset.i);
+    setSwitches(painted, i, painting);
+    painted = i;
   });
   bank.addEventListener('lostpointercapture', () => {
     painting = null;
@@ -102,7 +110,9 @@ export function boardView() {
   // Los clics de puntero ya se han atendido; estos son de teclado o de tecnologías de apoyo.
   bank.addEventListener('click', (e) => {
     const node = e.target.closest('.switch');
-    if (node && e.detail === 0) setSwitch(Number(node.dataset.i), !isOn(Number(node.dataset.i)));
+    if (!node || e.detail !== 0) return;
+    const i = Number(node.dataset.i);
+    setSwitches(i, i, !isOn(i));
   });
   bank.addEventListener('keydown', (e) => {
     const delta = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
@@ -115,8 +125,17 @@ export function boardView() {
   // ---------------------------------------------------------------- Pulsadores
   const pushButton = (label, name, pin, isDown, set) => {
     const node = h('button', { type: 'button', class: 'push-button', 'aria-label': name, 'aria-pressed': 'false' }, h('i', {}), h('span', { class: 'silk' }, label));
-    const press = () => set(latch ? !isDown() : true);
-    const release = () => !latch && isDown() && set(false);
+    // Lo que hace el usuario, no lo que dice `state.inputs`: el servidor puede no haberlo confirmado aún.
+    let held = false;
+    const press = () => {
+      held = !latch;
+      set(latch ? !isDown() : true);
+    };
+    const release = () => {
+      if (!held) return;
+      held = false;
+      set(false);
+    };
     node.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       node.setPointerCapture(e.pointerId);
@@ -152,7 +171,7 @@ export function boardView() {
 
   // ---------------------------------------------------------------- Centro: procesador o descripción
   const about = h('div', { class: 'part about' });
-  const core = { pc: h('dd', { class: 'mono' }), instr: h('dd', { class: 'mono' }), asm: h('p', { class: 'asm mono ellipsis' }), bram: h('dd', { class: 'mono ellipsis' }) };
+  const core = { pc: h('dd', { class: 'mono' }), instr: h('dd', { class: 'mono' }), asm: h('p', { class: 'asm mono' }), bram: h('dd', { class: 'mono ellipsis' }) };
 
   const pinTable = h('tbody');
   const heading = h('h3', { id: uid('pins') }, 'Pines asignados');
@@ -239,7 +258,7 @@ export function boardView() {
       );
       return;
     }
-    const example = !state.netlist && !isDirty() && !isEdited() && state.examples.find((e) => e.id === state.exampleId);
+    const example = !isDirty() && !isEdited() && currentExample();
     about.replaceChildren(
       h('div', { class: 'part-head' }, h('span', { class: 'silk' }, 'Diseño'), ellipsis('span', r.name, 'mono muted')),
       h('p', { class: 'muted' }, example ? example.description : 'Mueve los interruptores y pulsa los botones conectados: los LED responden al instante. Si tiene registros, avanza el reloj.'),
@@ -253,24 +272,29 @@ export function boardView() {
     for (const p of r.pins) {
       const [, name, index] = /^(\w+?)(?:\[(\d+)\])?$/.exec(p.pin);
       const key = `${p.port} ${name}`;
-      if (!groups.has(key)) groups.set(key, { port: p.port, name, bits: [], pins: [], raw: [] });
+      if (!groups.has(key)) groups.set(key, { port: p.port, name, bits: [] });
       const g = groups.get(key);
-      g.bits.push(p.bit);
-      g.raw.push(p.pin);
-      if (index !== undefined) g.pins.push(Number(index));
+      g.bits.push({ bit: p.bit, raw: p.pin, pin: index === undefined ? null : Number(index) });
     }
     const widths = new Map(r.floorplan.ios.map((io) => [io.port, io.bit === null ? 1 : 2]));
     pinTable.replaceChildren(
       ...[...groups.values()].map((g) => {
         const input = /^(CLK|RST|SW|BTN)$/.test(g.name);
         const value = h('td', { class: 'mono' });
-        pinRows.push({ value, raw: g.raw });
-        const port = widths.get(g.port) === 1 ? g.port : `${g.port}[${bitRange(g.bits)}]`;
+        // De más a menos peso, y los pines en ese mismo orden: si están cruzados se ve `s[3:0]` ↔ `SW[0:3]`.
+        g.bits.sort((a, b) => b.bit - a.bit);
+        const bits = g.bits.map((b) => b.bit);
+        const [high, low] = [bits[0], bits.at(-1)];
+        // Un tramo seguido vale lo que `s[7:4]` en Verilog; si faltan bits, cada uno conserva su peso en el puerto.
+        const base = high - low === bits.length - 1 ? low : 0;
+        pinRows.push({ value, bits: g.bits, base, digits: Math.ceil((high - base + 1) / 4) });
+        const pins = g.bits.map((b) => b.pin).filter((i) => i !== null);
+        const port = widths.get(g.port) === 1 ? g.port : `${g.port}[${bitRange(bits)}]`;
         return h(
           'tr',
           {},
           h('td', { class: 'mono' }, ellipsis('div', port)),
-          h('td', { class: 'mono' }, g.pins.length ? `${g.name}[${bitRange(g.pins)}]` : g.name),
+          h('td', { class: 'mono' }, pins.length ? `${g.name}[${bitRange(pins)}]` : g.name),
           h('td', {}, input ? 'entrada' : 'salida'),
           value,
         );
@@ -321,17 +345,16 @@ export function boardView() {
       node.setAttribute('aria-label', `LED${i} ${on ? 'encendido' : 'apagado'}`);
     }
     showDisplay();
-    for (const { value, raw } of pinRows) {
-      const bits = raw.map((pin) => pinValue(pin, s.board));
-      if (bits.some((b) => b === null)) setText(value, raw[0] === 'CLK' ? 'reloj' : '–');
-      else if (bits.length === 1) setText(value, String(bits[0]));
-      else setText(value, hex(bits.reduce((v, b, i) => v + b * 2 ** i, 0), Math.ceil(bits.length / 4)));
+    for (const { value, bits, base, digits: width } of pinRows) {
+      const levels = bits.map((b) => pinValue(b.raw, s.board));
+      if (levels.some((v) => v === null)) setText(value, bits[0].raw === 'CLK' ? 'reloj' : '–');
+      else if (levels.length === 1) setText(value, String(levels[0]));
+      else setText(value, hex(levels.reduce((v, level, i) => v + level * 2 ** (bits[i].bit - base), 0), width));
     }
     if (s.softcore) {
       setText(core.pc, hex(s.softcore.pc, 8));
       setText(core.instr, `0x${s.softcore.instr.toUpperCase()}`);
       setText(core.asm, s.softcore.asm);
-      core.asm.title = s.softcore.asm;
       const active = state.report.floorplan.brams.filter((_, i) => s.activity.brams[i] === '1').map((b) => b.memory);
       setText(core.bram, [...new Set(active)].join(', ') || 'ninguna');
     }

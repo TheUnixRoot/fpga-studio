@@ -1,13 +1,13 @@
 // Pestaña «Chip y floorplan»: lienzo con zoom, inspector y camino crítico.
 
-import { ChipPainter, CONGESTION, OCCUPANCY } from './chip-draw.js';
+import { ChipPainter, CONGESTION, DETAIL, OCCUPANCY } from './chip-draw.js';
 import { ChipModel, portName } from './chip-model.js';
 import { inspect } from './chip-inspector.js';
 import { fittingDevice, selectDevice, synthesize } from './design.js';
-import { delayBar } from './report.js';
+import { delayBar, RESOURCES } from './report.js';
 import { deviceById, on, state } from './store.js';
 import {
-  decimal, emptyState, fitCanvas, frame, h, hideTooltip, icon, integer, percent, reducedMotion, showTooltip, Tabs, toggle,
+  decimal, emptyState, faces, fitCanvas, frame, h, hideTooltip, icon, integer, percent, reducedMotion, showTooltip, Tabs, toggle, wheelZooms,
 } from './ui.js';
 
 const PULSE_MS = 420;
@@ -48,6 +48,7 @@ export function chipView() {
     () => {},
   );
   const legend = h('div', { class: 'legend' });
+  const dffKey = faces('DFF', 'DFF (al acercar)');
   sideTabs.select('inspector');
   const body = h('div', { class: 'chip-body' }, h('div', { class: 'chip-main' }, stage, legend), h('div', { class: 'chip-side' }, sideTabs.list, inspector, pathPanel));
   const message = h('div', { class: 'panel', hidden: true });
@@ -74,9 +75,9 @@ export function chipView() {
     h(
       'div',
       { class: 'group push', role: 'group', 'aria-label': 'Zoom' },
-      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Alejar', title: 'Alejar (−)', onclick: () => zoom(1 / 1.3) }, icon('minus')),
+      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Alejar', title: 'Alejar (− o Ctrl + rueda)', onclick: () => zoom(1 / 1.3) }, icon('minus')),
       h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Encajar', title: 'Encajar (0)', onclick: () => fit() }, icon('fit')),
-      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Acercar', title: 'Acercar (+)', onclick: () => zoom(1.3) }, icon('plus')),
+      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Acercar', title: 'Acercar (+ o Ctrl + rueda)', onclick: () => zoom(1.3) }, icon('plus')),
     ),
   );
   const panel = h('div', { class: 'panel chip' }, tools, body, message);
@@ -88,6 +89,7 @@ export function chipView() {
     const [w, hh] = size();
     if (!painter || w === 0 || hh === 0) return;
     if (fitted || !view) view = painter.fit(w, hh);
+    dffKey.show(view.k < DETAIL ? 1 : 0);
     painter.drawBase(fitCanvas(base, w, hh), view, layers);
   });
 
@@ -163,7 +165,6 @@ export function chipView() {
 
   function select(at) {
     selection = at;
-    showLegend();
     showInspector();
     sideTabs.select('inspector');
     if (at) reveal(at);
@@ -229,6 +230,7 @@ export function chipView() {
     paintOverlay();
   });
   overlay.addEventListener('wheel', (e) => {
+    if (!wheelZooms(e)) return;
     e.preventDefault();
     hideTooltip();
     zoom(Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.0022), ...local(e));
@@ -308,15 +310,13 @@ export function chipView() {
     legend.replaceChildren(
       ...[
         ramp(OCCUPANCY, '0', '4', 'LUT4 por CLB'),
-        mark('dff', 'DFF'),
+        mark('dff', dffKey),
         mark('bram', 'BRAM'),
         mark('in', 'Entrada'),
         mark('out', 'Salida'),
         layers.activity && mark('active', 'Cambió en el último ciclo'),
         layers.congestion && ramp(CONGESTION, '0', '100 %', 'Pistas ocupadas'),
         layers.critical && mark('critical', 'Camino crítico'),
-        selection && mark('sel-in', 'Llega a la selección'),
-        selection && mark('sel', 'Sale de la selección'),
       ].filter(Boolean),
     );
   }
@@ -329,7 +329,7 @@ export function chipView() {
       h(
         'tr',
         { class: r.overflow ? 'over' : '' },
-        h('th', { scope: 'row' }, r.kind === 'IO' ? 'E/S' : r.kind),
+        h('th', { scope: 'row' }, RESOURCES[r.kind]),
         h('td', {}, integer(r.used)),
         h('td', {}, integer(r.available)),
         h('td', {}, percent(r.percent)),

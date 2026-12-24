@@ -117,13 +117,17 @@ export function pinValue(pin, board) {
 
 export const portName = (p, bit = p.bit) => (bit === null ? p.port : `${p.port}[${bit}]`);
 
-/** `7:0, 9` a partir de una lista de bits, como en Verilog. */
-export const bitRange = (bits) =>
-  ranges([...bits].sort((a, b) => a - b))
-    .split(', ')
-    .reverse()
-    .map((r) => r.split('–').reverse().join(':'))
-    .join(', ');
+/** `7:0, 9` o `0:7` a partir de una lista de bits en el orden dado, como en Verilog. */
+export function bitRange(bits) {
+  const runs = [];
+  for (const n of bits) {
+    const r = runs.at(-1);
+    const step = r && n - r.to;
+    if (r && Math.abs(step) === 1 && (r.step ?? step) === step) Object.assign(r, { to: n, step });
+    else runs.push({ from: n, to: n, step: null });
+  }
+  return runs.map(({ from, to }) => (from === to ? `${from}` : `${from}:${to}`)).join(', ');
+}
 
 /** `1, 4–6` a partir de una lista creciente. */
 export function ranges(list) {

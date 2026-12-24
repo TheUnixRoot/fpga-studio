@@ -1,12 +1,12 @@
-// Columna derecha: ocupación, tiempos, síntesis y registro del diseño.
+// Columna derecha: ocupación, tiempos, síntesis y mensajes del diseño.
 
 import { fittingDevice, selectDevice } from './design.js';
-import { diagnosticItem, fileOf } from './diagnostics.js';
-import { goToDiagnostic } from './sources.js';
+import { diagnosticItem } from './diagnostics.js';
+import { goToDiagnostic, hasPlace } from './sources.js';
 import { deviceById, diagnostics, on, state } from './store.js';
 import { decimal, h, icon, integer, percent, toggle } from './ui.js';
 
-const NAMES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S' };
+export const RESOURCES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S' };
 const FILTERS = { error: 'Errores', warning: 'Avisos', info: 'Info' };
 const shown = { error: true, warning: true, info: true };
 
@@ -50,18 +50,22 @@ function utilization(resources, deviceName) {
         h(
           'div',
           {},
-          `No cabe: ${over.map((r) => `${NAMES[r.kind]} ${integer(r.used)}/${integer(r.available)}`).join(', ')}. `,
+          `No cabe: ${over.map((r) => `${RESOURCES[r.kind]} ${integer(r.used)}/${integer(r.available)}`).join(', ')}. `,
           fits && h('button', { type: 'button', class: 'link', onclick: () => selectDevice(fits.id) }, `Usar ${fits.name}`),
         ),
       ),
-    ...resources.map((r) =>
-      h(
-        'div',
-        { class: `use${r.overflow ? ' over' : ''}` },
-        h('span', { class: 'key' }, NAMES[r.kind]),
-        h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${Math.min(100, r.percent)}%` } })),
-        h('span', { class: 'val mono' }, `${integer(r.used)}/${integer(r.available)}`),
-        h('span', { class: 'pct mono' }, percent(r.percent)),
+    h(
+      'div',
+      { class: 'uses' },
+      resources.map((r) =>
+        h(
+          'div',
+          { class: `use${r.overflow ? ' over' : ''}` },
+          h('span', { class: 'key' }, RESOURCES[r.kind]),
+          h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${Math.min(100, r.percent)}%` } })),
+          h('span', { class: 'val mono' }, `${integer(r.used)}/${integer(r.available)}`),
+          h('span', { class: 'pct mono' }, percent(r.percent)),
+        ),
       ),
     ),
   );
@@ -98,7 +102,7 @@ function timing({ timing: t }) {
     delayBar(t),
     rows([
       ['Periodo mínimo', `${decimal(t.critical_path_ns, 2)} ns`],
-      ['Niveles de LUT', integer(t.lut_levels)],
+      ['LUT4 en el camino', integer(t.lut_levels), 'LUT4 encadenadas en el camino crítico, el más lento contando también los cables'],
       reg && Math.abs(reg - t.fmax_mhz) > 0.05 && ['Fmax reg→reg', `${decimal(reg, 1)} MHz`, 'Límite entre registros, sin contar las patillas de entrada y salida'],
       ['Extremos analizados', integer(t.endpoints)],
     ]),
@@ -112,12 +116,12 @@ function synthesis(r) {
     `${integer(r.elapsed_ms)} ms`,
     rows([
       ['Nodos AIG', integer(s.aig_nodes), 'Puertas AND de la lógica optimizada, antes de agruparla en LUT4'],
-      ['Profundidad', `${s.depth_levels} ${s.depth_levels === 1 ? 'nivel' : 'niveles'}`],
+      ['Profundidad LUT4', integer(s.depth_levels), 'La cadena de LUT4 más larga de todo el diseño. No siempre es el camino crítico: uno con menos LUT4 puede tardar más por sus cables o por la BRAM'],
       ['Registros eliminados', integer(s.removed_regs), 'Constantes, duplicados o sin efecto en ninguna salida'],
       s.latches > 0 && ['Latches', integer(s.latches)],
       ['Mapeo', r.goal === 'area' ? 'por área' : 'por velocidad', 'Si no cabe optimizando velocidad, se repite optimizando área'],
       ['Longitud de cable', `${integer(r.floorplan.wirelength)} tramos`],
-      ['Congestión máxima', percent(r.floorplan.congestion.max_percent)],
+      ['Canal más lleno', percent(r.floorplan.congestion.max_percent), 'Pistas ocupadas en el canal de cables con más tráfico. El 100 % no es un error: el diseño está enrutado por completo, pero justo ahí no cabe otro cable'],
     ]),
   );
 }
@@ -127,7 +131,7 @@ function log() {
   const list = h('ul', { class: 'log' });
   const fill = () => {
     const visible = all.filter((d) => shown[d.severity]);
-    list.replaceChildren(...visible.map((d) => diagnosticItem(d, fileOf(d) && !(state.netlist && fileOf(d) === 'verilog') ? goToDiagnostic : null)));
+    list.replaceChildren(...visible.map((d) => diagnosticItem(d, hasPlace(d) ? goToDiagnostic : null)));
     if (visible.length === 0) list.append(h('li', { class: 'report-note' }, all.length ? 'Ningún mensaje con este filtro.' : 'Sin mensajes: diseño limpio.'));
   };
   const filters = Object.entries(FILTERS).map(([severity, name]) =>
@@ -137,5 +141,5 @@ function log() {
     }),
   );
   fill();
-  return section('Registro', '', h('div', { class: 'group filters', role: 'group', 'aria-label': 'Filtrar por gravedad' }, filters), list);
+  return section('Mensajes', '', h('div', { class: 'group filters', role: 'group', 'aria-label': 'Filtrar por gravedad' }, filters), list);
 }

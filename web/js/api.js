@@ -1,5 +1,8 @@
 // Cliente de la API REST.
 
+import { read, write } from './storage.js';
+import { dismissNotice } from './ui.js';
+
 const TIMEOUT_MS = 120_000;
 
 /** Respuesta de error del servidor, con sus diagnósticos. */
@@ -20,49 +23,107 @@ export class NetworkError extends Error {
 }
 
 const KEY = 'fpga-studio.session';
+/** Lo que se espera a que otra pestaña diga que ya usa la misma sesión. */
+const CLAIM_MS = 100;
 
-function loadSession() {
-  const saved = sessionStorage.getItem(KEY);
-  if (saved) return { id: saved, fresh: false };
+/** `fresh`: el servidor aún no la conoce, así que no hay nada que recuperar. */
+export const session = { id: read('sessionStorage', KEY), fresh: false };
+
+function renewSession() {
   const bytes = crypto.getRandomValues(new Uint8Array(12));
-  const id = `web-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
-  sessionStorage.setItem(KEY, id);
-  return { id, fresh: true };
+  session.id = `web-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+  session.fresh = true;
+  write('sessionStorage', KEY, session.id);
 }
 
-export const session = loadSession();
+/**
+ * Cada pestaña maneja su propia placa, pero duplicarla copia también el identificador de sesión: se pregunta
+ * a las demás y, si alguna lo usa, se estrena otro. Entre dos que preguntan a la vez gana el número menor.
+ */
+async function claimSession() {
+  let channel;
+  try {
+    channel = new BroadcastChannel(KEY);
+  } catch {
+    // Sin canal no se puede preguntar; `setSim` detecta de todas formas que el diseño ya no es el suyo.
+  }
+  const [me] = crypto.getRandomValues(new Uint32Array(1));
+  let settled = !session.id;
+  let lose = () => {};
+  if (channel) {
+    channel.onmessage = ({ data: d }) => {
+      if (d.id !== session.id || (d.to ?? me) !== me) return;
+      if (d.to !== undefined) lose();
+      else if (settled || d.from > me) channel.postMessage({ id: d.id, to: d.from });
+      else lose();
+    };
+  }
+  if (!settled && channel) {
+    const taken = await new Promise((done) => {
+      lose = () => done(true);
+      channel.postMessage({ id: session.id, from: me });
+      setTimeout(() => done(false), CLAIM_MS);
+    });
+    lose = () => {};
+    if (taken) session.id = null;
+  }
+  if (!session.id) renewSession();
+  settled = true;
+}
 
-async function request(path, options) {
+/** Se cumple cuando `session` es definitiva; las peticiones que la usan ya la esperan. */
+export const sessionReady = claimSession();
+
+/** `interpret(texto, respuesta)` interpreta una respuesta correcta. */
+async function request(path, options, interpret = parse) {
   let response;
-  let body = null;
+  let text;
   try {
     response = await fetch(`/api${path}`, { ...options, signal: AbortSignal.timeout(TIMEOUT_MS) });
-    const text = await response.text();
-    try {
-      body = JSON.parse(text);
-    } catch {
-      if (response.ok) throw new ApiError(502, { error: 'El servidor ha enviado una respuesta que no es JSON' });
-    }
-  } catch (e) {
-    throw e instanceof ApiError ? e : new NetworkError();
+    text = await response.text();
+  } catch {
+    throw new NetworkError();
   }
-  if (!response.ok) throw new ApiError(response.status, body);
-  return body;
+  dismissNotice('net');
+  if (response.ok) return interpret(text, response);
+  let body = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Lo que ha respondido no es fpga-studio; basta el código de estado.
+  }
+  throw new ApiError(response.status, body);
 }
 
-function query(params) {
+function parse(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError(502, { error: 'El servidor ha enviado una respuesta que no es JSON' });
+  }
+}
+
+async function query(path, params) {
+  await sessionReady;
   const q = new URLSearchParams({ session: session.id });
   for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, v);
-  return q;
+  return `${path}?${q}`;
 }
 
-export const get = (path, params) => request(params ? `${path}?${query(params)}` : path, {});
+/** Sin `params`, la petición no depende de la sesión. */
+export const get = async (path, params) => request(params ? await query(path, params) : path, {});
 
-export const post = (path, body) =>
-  request(path, {
+export async function post(path, body) {
+  await sessionReady;
+  return request(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session: session.id, ...body }),
   });
+}
 
-export const vcdUrl = () => `/api/sim/vcd?${query({})}`;
+/** Volcado VCD de la sesión: `{ name, text }`. */
+export const getVcd = async () =>
+  request(await query('/sim/vcd', {}), {}, (text, response) => ({
+    name: /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition'))?.[1] ?? 'fpga-studio.vcd', text,
+  }));

@@ -9,7 +9,8 @@
 use crate::error::{Diagnostic, Loc, Stage};
 use crate::logic::{Lit, LogicDesign, Node};
 use crate::netlist::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 
 const MAX_CUTS: usize = 8;
 /// Retardo de una lectura asíncrona de BRAM en unidades de nivel LUT.
@@ -567,13 +568,14 @@ impl<'a> Emitter<'a> {
             self.out.ports.push(TopPort { name: p.name.clone(), dir: p.dir, nets });
         }
         self.emit_signals();
+        distinguish_names(&mut self.out);
         Ok(self.out)
     }
     /// Señales del analizador lógico: los puertos y después las internas en orden de declaración, hasta
     /// los topes `MAX_SIGNALS` y `MAX_SIGNAL_BITS`.
     fn emit_signals(&mut self) {
         let d = self.d;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut room = MAX_SIGNAL_BITS;
         let ports = d.ports.iter().map(|p| (&p.name, &p.bits));
         for (name, bits) in ports.chain(d.probes.iter().map(|(n, b)| (n, b))) {
@@ -661,6 +663,37 @@ impl<'a> Emitter<'a> {
         }
         self.out.memories.push(MemoryInfo { name: mem.name.clone(), width: mem.width, depth, blocks });
         Ok(())
+    }
+}
+
+/// Deja un nombre distinto en cada net: quien los muestra los usa para identificarlos. El identificador
+/// escapado `\x[0] ` se escribiría igual que el bit 0 de `x`, así que conserva su barra; en cualquier otra
+/// repetición (un `n19` del usuario y otro generado) el segundo pasa a ser `n19~2`.
+fn distinguish_names(n: &mut Netlist) {
+    let mut seen = HashSet::new();
+    if n.net_names.iter().all(|name| seen.insert(name.as_str())) {
+        return;
+    }
+    let mut uses: HashMap<String, u32> = HashMap::new();
+    for name in &n.net_names {
+        *uses.entry(name.clone()).or_default() += 1;
+    }
+    for s in n.signals.iter().filter(|s| s.bits.len() == 1 && s.name.ends_with(']')) {
+        let name = &mut n.net_names[s.bits[0].net as usize];
+        if *name == s.name && uses.get(name.as_str()).is_some_and(|&n| n > 1) {
+            name.insert(0, '\\');
+        }
+    }
+    let mut seen = HashSet::new();
+    for name in &mut n.net_names {
+        let base = name.len();
+        for k in 2.. {
+            if seen.insert(name.clone()) {
+                break;
+            }
+            name.truncate(base);
+            let _ = write!(name, "~{k}");
+        }
     }
 }
 

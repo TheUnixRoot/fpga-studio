@@ -38,8 +38,36 @@ pub struct Program {
     pub words: Vec<u32>,
     /// Línea del fuente (desde 1) que generó cada palabra.
     pub lines: Vec<u32>,
+    /// Columna, en esa línea, de la instrucción o del número que la generó.
+    pub cols: Vec<u32>,
     /// Etiqueta → dirección en bytes.
     pub labels: BTreeMap<String, u32>,
+}
+
+impl Program {
+    /// Comprueba que cargarlo en una memoria de `width` bits no la borra ni recorta ninguna palabra.
+    /// Errores: `ASM_EMPTY` y `ASM_WIDTH`.
+    pub fn check_loadable(&self, width: u32) -> DResult<()> {
+        if self.words.is_empty() {
+            let msg = "el programa está vacío: escribe al menos una palabra (la memoria no se ha modificado)";
+            return Err(vec![err("ASM_EMPTY", 0, 0, msg)]);
+        }
+        let max = u32::try_from((1u64 << width.min(32)) - 1).unwrap_or(u32::MAX);
+        let wide = self.words.iter().zip(self.lines.iter().zip(&self.cols)).filter(|(&w, _)| w > max);
+        let diags: Vec<Diagnostic> = wide
+            .take(MAX_DIAGS)
+            .map(|(w, (&line, &col))| {
+                let unit = if width == 1 { "bit" } else { "bits" };
+                let msg = format!("0x{w:X} no cabe en una palabra de {width} {unit}: el máximo es 0x{max:X}");
+                err("ASM_WIDTH", line, col, msg)
+            })
+            .collect();
+        if diags.is_empty() {
+            Ok(())
+        } else {
+            Err(diags)
+        }
+    }
 }
 
 type R<T> = Result<T, Diagnostic>;
@@ -760,7 +788,9 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
         }
         match encode_stmt(isa, st, &labels) {
             Ok(words) => {
-                prog.lines.resize(prog.lines.len() + words.len(), st.line);
+                let total = prog.words.len() + words.len();
+                prog.lines.resize(total, st.line);
+                prog.cols.resize(total, st.toks[0].col);
                 prog.words.extend(words);
             }
             Err(d) => diags.push(d),
@@ -854,6 +884,7 @@ pub fn parse_hex(src: &str, max_words: usize) -> DResult<Program> {
                 Ok(w) if ok => {
                     prog.words.push(w);
                     prog.lines.push(line);
+                    prog.cols.push(at);
                 }
                 _ => {
                     let msg = format!("'{}' no es una palabra hexadecimal de hasta 8 dígitos", quote(raw));
@@ -1116,6 +1147,18 @@ mod tests {
         let pos: Vec<_> = e.iter().map(|d| (d.line.unwrap(), d.col.unwrap())).collect();
         assert_eq!(pos, vec![(1, 4), (2, 1), (2, 11), (2, 14)]);
         assert_eq!(parse_hex("1 2 3", 2).unwrap_err()[0].code, "ASM_TOO_LONG");
+    }
+
+    #[test]
+    fn loadable_programs() {
+        let p = parse_hex("7 8\n 0xFFFFFFFF", 4).unwrap();
+        assert_eq!((p.check_loadable(32), p.check_loadable(64)), (Ok(()), Ok(())));
+        let pos = |w| p.check_loadable(w).unwrap_err().iter().map(|d| (d.line, d.col)).collect::<Vec<_>>();
+        assert_eq!(pos(3), vec![(Some(1), Some(3)), (Some(2), Some(2))]);
+        assert_eq!(pos(31), vec![(Some(2), Some(2))]);
+        let p = assemble(Mips, "a: nop\n  .word 1, 2", 8).unwrap();
+        assert_eq!((p.lines, p.cols), (vec![1, 2, 2], vec![4, 3, 3]));
+        assert_eq!(Program::default().check_loadable(8).unwrap_err()[0].code, "ASM_EMPTY");
     }
 
     #[test]

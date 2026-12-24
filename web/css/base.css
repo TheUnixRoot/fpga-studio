@@ -68,6 +68,9 @@ a { color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #04181c; font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: #62d2e1; border-color: #62d2e1; }
 .btn.primary:disabled { background: #1d5963; border-color: #1d5963; color: #a9d3d9; }
+.faces { display: inline-grid; }
+.face { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.face.off { visibility: hidden; }
 .btn.small { height: 24px; padding: 0 8px; font-size: 12px; }
 .btn.square { width: 24px; padding: 0; }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--tx2); }
@@ -138,7 +141,8 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 .empty .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
 
 /* Lista de diagnósticos */
-.diag { display: grid; grid-template-columns: 14px 1fr; gap: 0 8px; padding: 5px 10px; border-bottom: 1px solid var(--line-soft); }
+/* `relative`: los textos `sr-only` de cada mensaje se quedan dentro de la lista que hace scroll. */
+.diag { position: relative; display: grid; grid-template-columns: 14px 1fr; gap: 0 8px; padding: 5px 10px; border-bottom: 1px solid var(--line-soft); }
 .diag > .icon { margin-top: 2px; }
 .diag.error > .icon { color: var(--red); }
 .diag.warning > .icon { color: var(--warn); }

@@ -6,23 +6,24 @@
 .chip-layer:focus-visible { outline-offset: -2px; }
 
 .legend { flex: none; display: flex; flex-wrap: wrap; gap: 3px 14px; padding: 6px 12px; font-size: 11.5px; color: var(--tx2); border-top: 1px solid var(--line); background: var(--bg1); }
-.legend .key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.legend .key, .keys .key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.legend .face { justify-content: flex-start; }
 .legend .ramp { display: inline-flex; border: 1px solid var(--line); }
 .legend .ramp i { width: 12px; height: 9px; }
-.legend .mark { width: 9px; height: 9px; }
+.mark { flex: none; width: 9px; height: 9px; }
 .mark.dff { background: #f0e2c0; }
 .mark.bram { background: #45367a; border: 1px solid var(--bram); }
 .mark.in { background: #8f9baa; }
 .mark.out { background: #5d6978; }
-.mark.active { background: #d8ecff; }
-.legend .mark.critical, .legend .mark.sel, .legend .mark.sel-in { height: 3px; width: 14px; background: var(--red); }
-.legend .mark.sel { background: var(--accent); }
-.legend .mark.sel-in { background: #d3dce6; }
+.mark.active { background: #a9cdf5; border: 1px solid #fff; }
+.mark.critical, .mark.sel, .mark.sel-in { height: 3px; width: 14px; background: var(--red); }
+.mark.sel { background: var(--accent); }
+.mark.sel-in { background: #d3dce6; }
 
 .chip-side { flex: none; width: 236px; display: flex; flex-direction: column; min-height: 0; background: var(--bg1); border-left: 1px solid var(--line); }
-.chip-side .tabs { height: 32px; }
 .chip-info { display: block; overflow: auto; padding: 10px; }
 .inspect-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; margin-bottom: 8px; font-size: 12px; }
+.inspect-head .keys { display: flex; flex-wrap: wrap; gap: 2px 12px; width: 100%; margin-top: 4px; color: var(--tx2); }
 .cell { padding: 8px 0 9px; border-top: 1px solid var(--line); }
 .cell h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 12px; font-weight: 600; }
 .cell h4 span { font-weight: 400; }
@@ -41,7 +42,7 @@
 .truth tr.on td:last-child { color: #cfe6ff; font-weight: 600; }
 
 .path-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; }
-.path-head b { font-size: 15px; }
+.path-head b { font-size: 15px; white-space: nowrap; }
 .path-cols { display: flex; justify-content: space-between; margin: 10px 0 3px; font-size: 11.5px; }
 .steps { margin: 0 -10px; border-top: 1px solid var(--line-soft); }
 .step {
@@ -67,6 +68,9 @@
 
 @media (max-width: 1240px) {
   .chip-side { width: 210px; }
+}
+@media (max-width: 1000px) {
+  .chip-layer[tabindex] { touch-action: pan-y; }
 }
 @media (max-width: 720px) {
   .chip-body { flex-direction: column; }

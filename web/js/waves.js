@@ -1,12 +1,12 @@
 // Pestaña «Analizador lógico».
 
-import { vcdUrl } from './api.js';
+import { getVcd } from './api.js';
 import { synthesize } from './design.js';
-import { refresh, step } from './sim.js';
+import { enqueue, refresh, reportFailure, step } from './sim.js';
 import { on, state } from './store.js';
 import { drawRuler, drawWaves } from './waves-draw.js';
 import { changeAt, format, FORMATS } from './waves-format.js';
-import { ellipsis, emptyState, fitCanvas, frame, h, icon, integer, setText, toggle } from './ui.js';
+import { emptyState, fitCanvas, frame, h, icon, integer, setText, toggle, wheelZooms } from './ui.js';
 
 const MAX_SAMPLES = 1024;
 const DEFAULT_SHOWN = 40;
@@ -39,7 +39,7 @@ export function wavesView() {
   }, { title: 'Muestra también las señales ocultas para elegirlas con su casilla' });
   const markerButton = h('button', { type: 'button', class: 'btn small', title: 'Fija el marcador B en el cursor (también Mayús + clic). Otra vez, lo quita.', onclick: () => setMarker(marker === null ? at() : null) }, 'Marcador B');
   const readout = h('span', { class: 'mono wv-readout' });
-  const vcd = h('a', { class: 'btn small', download: '', title: 'Volcado para GTKWave con los últimos ciclos capturados' }, icon('download'), 'Descargar .vcd');
+  const vcd = h('button', { type: 'button', class: 'btn small', onclick: downloadVcd, title: 'Volcado para GTKWave con los últimos ciclos capturados' }, icon('download'), 'Descargar .vcd');
   const tools = h(
     'div',
     { class: 'toolbar' },
@@ -47,9 +47,9 @@ export function wavesView() {
     h(
       'div',
       { class: 'group push', role: 'group', 'aria-label': 'Zoom' },
-      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Alejar', title: 'Alejar', onclick: () => zoom(1 / 1.4) }, icon('minus')),
+      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Alejar', title: 'Alejar (− o Ctrl + rueda)', onclick: () => zoom(1 / 1.4) }, icon('minus')),
       h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Ver todo', title: 'Ver todos los ciclos', onclick: () => fit() }, icon('fit')),
-      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Acercar', title: 'Acercar', onclick: () => zoom(1.4) }, icon('plus')),
+      h('button', { type: 'button', class: 'btn small square', 'aria-label': 'Acercar', title: 'Acercar (+ o Ctrl + rueda)', onclick: () => zoom(1.4) }, icon('plus')),
     ),
     vcd,
   );
@@ -81,7 +81,7 @@ export function wavesView() {
     const r = state.report;
     if (r && r !== design) {
       const previous = design?.name === r.name ? new Map(signals.map((s) => [s.name, s])) : new Map();
-      const clocks = clockPorts(r);
+      const clocks = new Set(r.clocks);
       signals = r.signals.map((s, index) => ({
         index, name: s.name, width: s.width, clock: clocks.has(s.name),
         shown: previous.get(s.name)?.shown ?? index < DEFAULT_SHOWN,
@@ -93,7 +93,6 @@ export function wavesView() {
       view.px = START_PX;
       design = r;
       count = 0;
-      vcd.href = vcdUrl();
       showRows();
     }
     showEmpty();
@@ -110,13 +109,15 @@ export function wavesView() {
     const text = filter.value.trim().toLowerCase();
     rows = signals.filter((s) => (s.shown || choosing) && s.name.toLowerCase().includes(text));
     chooser.textContent = `Señales ${signals.filter((s) => s.shown).length}/${signals.length}`;
-    list.replaceChildren(...rows.map(signalRow));
+    const shared = sharedPrefixes(rows.map((s) => s.name));
+    list.replaceChildren(...rows.map((s) => signalRow(s, shared.get(s.name))));
     if (!rows.length) list.append(h('li', { class: 'wv-none' }, text ? 'Ninguna señal coincide' : 'Ninguna señal visible'));
     showValues();
     paint();
   }
 
-  function signalRow(s) {
+  /** `shared`: letras del nombre que tiene en común con otra señal; si no cabe, son las que se recortan. */
+  function signalRow(s, shared) {
     s.value = h('span', { class: 'mono ellipsis value' });
     const check = h('input', {
       type: 'checkbox', checked: s.shown, 'aria-label': `Mostrar ${s.name}`, title: s.shown ? 'Ocultar' : 'Mostrar',
@@ -138,7 +139,8 @@ export function wavesView() {
         }, Object.entries(FORMATS).map(([value, name]) => h('option', { value, selected: value === s.format }, name)))
         : h('span');
     const name = s.width > 1 ? `${s.name}[${s.width - 1}:0]` : s.name;
-    return h('li', { class: s.shown ? '' : 'off' }, check, ellipsis('span', name, 'mono'), kind, s.value);
+    const parts = [name.slice(0, shared), name.slice(shared)].filter(Boolean).map((t) => h('span', { class: 'ellipsis' }, t));
+    return h('li', { class: s.shown ? '' : 'off' }, check, h('span', { class: 'mono name', title: name }, parts), kind, s.value);
   }
 
   function showValues() {
@@ -233,6 +235,7 @@ export function wavesView() {
   });
   for (const target of [canvas, ruler]) {
     target.addEventListener('wheel', (e) => {
+      if (!wheelZooms(e)) return;
       e.preventDefault();
       const delta = e.shiftKey ? e.deltaX || e.deltaY : e.deltaX;
       if (Math.abs(delta) > 0 && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) moveView(view.start + delta / view.px);
@@ -253,6 +256,17 @@ export function wavesView() {
   });
 
   // ---------------------------------------------------------------- Datos
+  /** Con `fetch` y no con un enlace: si la sesión ha caducado hay que explicarlo, no descargar el error. */
+  async function downloadVcd() {
+    try {
+      const { name, text } = await enqueue(getVcd);
+      const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/x-vcd' })), download: name });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (e) {
+      reportFailure(e, downloadVcd);
+    }
+  }
   function receive() {
     const { waves: data } = state.sim ?? {};
     if (!data || panel.hidden) return;
@@ -289,11 +303,20 @@ export function wavesView() {
   };
 }
 
-/** Puertos que mueve el reloj de la placa: los del pin CLK o, si no hay, los relojes sin mando asignado. */
-function clockPorts(r) {
-  const onPin = r.pins.filter((p) => p.pin === 'CLK').map((p) => p.port);
-  if (onPin.length) return new Set(onPin);
-  const bound = new Set(r.pins.map((p) => p.port));
-  const inputs = new Set(r.floorplan.ios.filter((io) => io.dir === 'input' && !bound.has(io.port)).map((io) => io.port));
-  return new Set(r.floorplan.dffs.map((d) => d.clk).filter((net) => inputs.has(net)));
+const MIN_SHARED = 6;
+
+/** Nombre → longitud del prefijo que comparte con el más parecido de los demás; 0 si es corto. */
+function sharedPrefixes(names) {
+  const sorted = [...names].sort();
+  const common = (a = '', b = '') => {
+    let n = 0;
+    while (n < a.length && a[n] === b[n]) n++;
+    // Un número no se parte: `dato_1|2` se leería como la palabra 2.
+    while (n > 0 && /\d/.test(a[n - 1])) n--;
+    return n;
+  };
+  return new Map(sorted.map((name, i) => {
+    const n = Math.max(common(name, sorted[i - 1]), common(name, sorted[i + 1]));
+    return [name, n < MIN_SHARED ? 0 : n];
+  }));
 }

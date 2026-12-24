@@ -1,9 +1,9 @@
 // Barra superior: diseño, chip, síntesis, reloj e indicadores.
 
-import { importFile, loadExample, selectDevice, synthesize } from './design.js';
+import { importFiles, loadExample, selectDevice, synthesize } from './design.js';
 import { reset, setAuto, setHz, step } from './sim.js';
-import { deviceById, isDirty, isEdited, on, state } from './store.js';
-import { decimal, h, icon, integer, menuButton, percent, setText } from './ui.js';
+import { currentExample, deviceById, isDirty, isEdited, on, state } from './store.js';
+import { decimal, faces, h, icon, integer, menuButton, percent, setText } from './ui.js';
 
 const RATES = [1, 5, 20, 100, 1000, 10000];
 
@@ -11,28 +11,29 @@ export function mountTopbar(root) {
   root.append(designBar(), clockBar());
 }
 
-function picker(label, key, items, onPick) {
+function picker(items, onPick) {
+  const key = h('span', { class: 'key' });
   const value = h('span', { class: 'ellipsis' });
-  const button = menuButton({ class: 'btn picker', 'aria-label': label }, items, onPick);
-  button.append(h('span', { class: 'key' }, key), value, icon('down'));
-  button.show = (text) => {
+  // Fuera del nombre, que es lo que se recorta si falta sitio.
+  const note = h('span', { class: 'note' });
+  const button = menuButton({ class: 'btn picker' }, items, onPick);
+  button.append(key, value, note, icon('down'));
+  button.show = (label, text, remark = '') => {
+    setText(key, label);
     setText(value, text);
-    button.title = text;
-    button.setAttribute('aria-label', `${label}: ${text}`);
+    setText(note, remark);
+    button.title = remark ? `${text} (${remark})` : text;
+    button.setAttribute('aria-label', `${label}: ${button.title}`);
   };
   return button;
 }
 
 function designBar() {
   const example = picker(
-    'Ejemplo',
-    'Ejemplo',
     () => state.examples.map((e) => ({ id: e.id, title: e.title, aside: deviceById(e.recommended_device).name, detail: e.description, checked: e.id === state.exampleId && !state.netlist })),
     loadExample,
   );
   const chip = picker(
-    'Chip',
-    'Chip',
     () =>
       state.devices.map((d) => ({
         id: d.id, title: d.name, checked: d.id === state.deviceId,
@@ -40,32 +41,33 @@ function designBar() {
       })),
     selectDevice,
   );
-  const run = h('button', { type: 'button', class: 'btn primary', title: 'Sintetizar, colocar y enrutar (Ctrl+Intro)', onclick: synthesize });
+  const runFaces = faces([icon('chip'), 'Sintetizar y enrutar'], [h('span', { class: 'spinner' }), 'Sintetizando…']);
+  const run = h('button', { type: 'button', class: 'btn primary', title: 'Sintetizar, colocar y enrutar (Ctrl+Intro)', onclick: synthesize }, runFaces);
   const file = h('input', {
-    type: 'file', accept: '.json,.v,.sv,.pcf', hidden: true, 'aria-label': 'Fichero que importar',
+    type: 'file', accept: '.json,.v,.sv,.pcf', multiple: true, hidden: true, 'aria-label': 'Fichero que importar',
     onchange: () => {
-      const [f] = file.files;
+      const chosen = [...file.files];
       file.value = '';
-      if (f) importFile(f);
+      if (chosen.length) importFiles(chosen);
     },
   });
   const importer = h(
     'button',
-    { type: 'button', class: 'btn', title: 'Netlist JSON de Yosys, Verilog (.v) o pines (.pcf). También puedes soltar el fichero en la ventana.', onclick: () => file.click() },
+    { type: 'button', class: 'btn', 'aria-label': 'Importar JSON Yosys', title: 'Importar una netlist JSON de Yosys o Verilog (.v), junto con sus pines (.pcf) o solo los pines. También puedes soltar los ficheros en la ventana.', onclick: () => file.click() },
     icon('upload'),
-    'Importar JSON Yosys',
+    h('span', { class: 'wide-only' }, 'Importar JSON Yosys'),
   );
 
   const showSource = () => {
-    const e = state.examples.find((x) => x.id === state.exampleId);
-    const name = state.netlist ? state.netlist.name : (e?.title ?? 'Diseño propio');
-    example.show(!state.netlist && e && isEdited() ? `${name} (editado)` : name);
-    chip.show(deviceById(state.deviceId)?.name ?? '');
+    const e = currentExample();
+    if (e) example.show('Ejemplo', e.title, isEdited() ? 'editado' : '');
+    else example.show('Diseño', state.netlist?.name ?? 'propio');
+    chip.show('Chip', deviceById(state.deviceId)?.name ?? '');
   };
   const showBusy = () => {
     run.disabled = example.disabled = chip.disabled = importer.disabled = state.busy;
     run.setAttribute('aria-busy', String(state.busy));
-    run.replaceChildren(state.busy ? h('span', { class: 'spinner' }) : icon('chip'), state.busy ? 'Sintetizando…' : 'Sintetizar y enrutar');
+    runFaces.show(state.busy ? 1 : 0);
   };
   on('catalog source', showSource);
   on('busy', showBusy);
@@ -106,7 +108,8 @@ function badges() {
 function clockBar() {
   const one = h('button', { type: 'button', class: 'btn small', onclick: () => step(1) }, icon('step'), '+1 ciclo');
   const ten = h('button', { type: 'button', class: 'btn small', onclick: () => step(10) }, '+10 ciclos');
-  const auto = h('button', { type: 'button', class: 'btn small', onclick: () => setAuto(!state.auto) });
+  const autoFaces = faces([icon('play'), 'Reloj auto OFF'], [icon('pause'), 'Reloj auto ON']);
+  const auto = h('button', { type: 'button', class: 'btn small', onclick: () => setAuto(!state.auto) }, autoFaces);
   const rate = h(
     'select',
     { class: 'small-field', 'aria-label': 'Frecuencia del reloj automático', title: 'Frecuencia del reloj automático', onchange: () => setHz(Number(rate.value)) },
@@ -114,7 +117,7 @@ function clockBar() {
   );
   const restart = h(
     'button',
-    { type: 'button', class: 'btn small', title: 'Reconfigura la FPGA: ciclo 0, registros y memorias a su valor inicial', onclick: reset },
+    { type: 'button', class: 'btn small', title: 'Reconfigura la FPGA: ciclo 0, registros a su valor inicial y memorias al del diseño o al último que hayas cargado en «Programa BRAM»', onclick: reset },
     icon('reset'),
     'Reset',
   );
@@ -128,7 +131,7 @@ function clockBar() {
     for (const b of [one, ten, auto, restart, rate]) b.disabled = off;
     rate.value = String(state.hz);
     auto.setAttribute('aria-pressed', String(state.auto));
-    auto.replaceChildren(icon(state.auto ? 'pause' : 'play'), `Reloj auto ${state.auto ? 'ON' : 'OFF'}`);
+    autoFaces.show(state.auto ? 1 : 0);
     setText(hint, state.report || state.busy ? '' : 'Sintetiza un diseño para poder mover el reloj.');
   };
   const showStatus = () => {
@@ -149,7 +152,7 @@ function clockBar() {
   showStatus();
   return h(
     'div',
-    { class: 'bar' },
+    { class: 'bar clock' },
     h('div', { class: 'group', role: 'group', 'aria-label': 'Avance manual' }, one, ten),
     auto, rate, restart,
     h('span', { class: 'sep' }),

@@ -4,12 +4,13 @@ import * as api from './api.js';
 import { boardView } from './board.js';
 import { chipView } from './chip.js';
 import { collapseButton, mountColumns } from './columns.js';
-import { importFile, loadExample, resume, synthesize } from './design.js';
+import { fileOf } from './diagnostics.js';
+import { importFiles, loadExample, resume, synthesize } from './design.js';
 import { programView } from './program.js';
-import { mountReport } from './report.js';
+import { mountReport, RESOURCES } from './report.js';
 import { configure, refresh, reportFailure } from './sim.js';
-import { mountSources } from './sources.js';
-import { deviceById, emit, isDirty, on, restore, save, state } from './store.js';
+import { goToDiagnostic, hasPlace, mountSources } from './sources.js';
+import { deviceById, diagnostics, emit, isDirty, on, restore, save, state } from './store.js';
 import { mountTopbar } from './topbar.js';
 import { h, icon, notice, Tabs } from './ui.js';
 import { wavesView } from './waves.js';
@@ -36,27 +37,43 @@ function mountCentre(root) {
   tabs.select(state.centreTab);
 }
 
-/** Deja claro que lo mostrado no corresponde al código actual. */
+/** Deja claro que lo mostrado no corresponde al código actual y, si la síntesis ha fallado, por qué. */
 function staleStrip() {
-  const text = h('span', { class: 'text' });
-  const strip = h('div', { class: 'strip warning', hidden: true }, icon('warning'), text);
+  const strip = h('div', { class: 'strip', hidden: true });
   const update = () => {
-    const r = state.report;
-    const visible = r && !state.busy && (state.failure || isDirty());
-    strip.hidden = !visible;
-    if (!visible) return;
-    const shown = `«${r.name}» en ${r.device.name}`;
-    strip.classList.toggle('error', state.failure !== null);
-    if (state.failure?.utilization) text.textContent = `No cabe en ${deviceById(state.failure.deviceId).name}. En la placa sigue el diseño anterior, ${shown}.`;
-    else if (state.failure) text.textContent = `La síntesis ha fallado. Se muestra el diseño anterior, ${shown}.`;
-    else text.textContent = `Cambios sin sintetizar. Se muestra el último diseño sintetizado, ${shown}.`;
+    const { report: r, failure } = state;
+    strip.hidden = state.busy || !(failure || isDirty());
+    if (strip.hidden) return;
+    strip.className = `strip ${failure ? 'error' : 'warning'}`;
+    const shown = r && `«${r.name}» en ${r.device.name}`;
+    const text = h('div', { class: 'text' });
+    strip.replaceChildren(icon(failure ? 'error' : 'warning'), text);
+    const typing = state.outdated ? h('p', { class: 'muted' }, 'Has seguido editando durante la síntesis: el error es del texto anterior.') : '';
+    if (!failure) {
+      text.append(`Cambios sin sintetizar. Se muestra el último diseño sintetizado, ${shown}.`);
+      return;
+    }
+    const errors = diagnostics().filter((d) => d.severity === 'error');
+    const others = errors.length > 1 ? ` (y ${errors.length - 1} ${errors.length === 2 ? 'error' : 'errores'} más)` : '';
+    const reason = failure.utilization
+      ? [h('b', {}, `No cabe en ${deviceById(failure.deviceId).name}: `), `faltan ${failure.utilization.filter((u) => u.overflow).map((u) => RESOURCES[u.kind]).join(', ')}.`]
+      : [h('b', {}, 'La síntesis ha fallado: '), `${errors[0]?.message ?? failure.message}${others}`];
+    text.append(
+      h('p', { class: 'reason' }, reason),
+      typing,
+      shown ? h('p', { class: 'muted' }, `Se muestra el diseño anterior, ${shown}.`) : '',
+    );
+    if (errors[0] && hasPlace(errors[0])) {
+      const place = `${fileOf(errors[0]) === 'pcf' ? 'Pines' : 'Verilog'}, línea ${errors[0].line}`;
+      strip.append(h('button', { type: 'button', class: 'btn small', title: 'Abrir el fichero en el error', onclick: () => goToDiagnostic(errors[0]) }, place));
+    }
   };
   on('design busy source', update);
   return strip;
 }
 
 function mountDropzone() {
-  const zone = h('div', { class: 'dropzone', hidden: true }, 'Suelta aquí un JSON de Yosys, un Verilog (.v) o un .pcf');
+  const zone = h('div', { class: 'dropzone', hidden: true }, 'Suelta aquí un JSON de Yosys o un Verilog (.v), con su .pcf si lo tiene');
   document.body.append(zone);
   let depth = 0;
   const hasFiles = (e) => e.dataTransfer?.types.includes('Files');
@@ -74,8 +91,8 @@ function mountDropzone() {
     e.preventDefault();
     depth = 0;
     zone.hidden = true;
-    const [file] = e.dataTransfer.files;
-    if (file) importFile(file);
+    const files = [...e.dataTransfer.files];
+    if (files.length) importFiles(files);
   });
 }
 
@@ -89,12 +106,13 @@ async function start(returning) {
   }
   if (!state.devices.some((d) => d.id === state.deviceId)) state.deviceId = state.devices[0].id;
   emit('catalog');
-  if (returning) await resume();
+  await api.sessionReady;
+  if (returning) await (api.session.fresh ? synthesize() : resume());
   else await loadExample(FIRST_EXAMPLE);
 }
 
 const returning = restore();
-configure({ options: () => views[state.centreTab]?.options() ?? {}, onLostDesign: synthesize });
+configure({ options: () => views[state.centreTab]?.options() ?? {}, onLostDesign: synthesize, onOtherDesign: resume });
 mountTopbar(document.getElementById('topbar'));
 mountSources(document.getElementById('left'), collapseButton('left', 'el editor'));
 mountCentre(document.getElementById('centre'));

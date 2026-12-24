@@ -28,7 +28,7 @@ export function drawWaves(ctx, w, h, { lines, first, count, view, scrollTop, cur
     if (!line.shown || to <= from) continue;
     if (line.clock) drawClock(ctx, y, x, first + from, first + to, view.px);
     else if (line.signal && line.width === 1) drawBit(ctx, line.signal.changes, y, x, first, from, to);
-    else if (line.signal) drawBus(ctx, line, y, x, first, from, to);
+    else if (line.signal) drawBus(ctx, line, y, x, first, from, to, w);
   }
   // Fuera de lo capturado no hay datos.
   ctx.fillStyle = '#0a0d1299';
@@ -107,7 +107,7 @@ function drawBit(ctx, changes, y, x, first, from, to) {
   ctx.stroke();
 }
 
-function drawBus(ctx, line, y, x, first, from, to) {
+function drawBus(ctx, line, y, x, first, from, to, w) {
   const mid = y + (TOP + BOTTOM) / 2;
   ctx.strokeStyle = COLOURS.bus;
   ctx.fillStyle = COLOURS.text;
@@ -124,11 +124,13 @@ function drawBus(ctx, line, y, x, first, from, to) {
     ctx.lineTo(x1 - slope, y + BOTTOM);
     ctx.lineTo(x0 + slope, y + BOTTOM);
     if (edge || a === 0) ctx.lineTo(x0, mid);
-    const room = Math.floor((x1 - x0 - 10) / CHAR);
+    // Solo cuenta lo que se ve: un tramo que empieza fuera del lienzo no debe perder las primeras cifras.
+    const left = Math.max(x0, 0);
+    const room = Math.floor((Math.min(x1, w) - left - 10) / CHAR);
     if (room < 1) return;
     const text = format(hex, line.width, line.format);
-    if (text.length <= room) labels.push([text, x0 + 7]);
-    else if (room >= 3) labels.push([`${text.slice(0, room - 1)}…`, x0 + 7]);
+    if (text.length <= room) labels.push([text, left + 7]);
+    else if (room >= 3) labels.push([`${text.slice(0, room - 1)}…`, left + 7]);
   });
   ctx.stroke();
   for (const [text, at] of labels) ctx.fillText(text, at, mid + 0.5);

@@ -205,6 +205,45 @@ async fn programs_run_on_the_synthesized_cpus() {
     }
 }
 
+/// Ni un programa vacío borra la memoria ni una palabra demasiado ancha se recorta en silencio.
+#[tokio::test]
+async fn bram_load_never_loses_data() {
+    let app = fpga_server::api::router();
+    let (s, v) = synth(&app, "04_bram_counter_rom", "tiny256").await;
+    assert_eq!((s, &v["memories"][0]["width"]), (StatusCode::OK, &json!(16)), "{v}");
+    let contents = || async { get(&app, "/api/sim/state?bram=tabla").await.1["memory"]["words"].clone() };
+    let before = contents().await;
+    assert_ne!(before[1], json!("0000"));
+
+    let load =
+        |source: &str| post(&app, "/api/bram/load", json!({ "memory": "tabla", "mode": "hex", "source": source }));
+    for empty in ["", " \n\n", "// una palabra por línea\n# nada\n"] {
+        let (s, v) = load(empty).await;
+        assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_EMPTY"]), "{v}");
+        assert!(v["error"].as_str().is_some_and(|e| e.contains("vacío")), "{v}");
+    }
+    let (s, v) = load("0001 FFFF\n// tres\n0002 0x2008000A\n10000").await;
+    assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_WIDTH"; 2]), "{v}");
+    let places: Vec<_> = (0..2).map(|i| (&v["diagnostics"][i]["line"], &v["diagnostics"][i]["col"])).collect();
+    assert_eq!(places, [(&json!(3), &json!(6)), (&json!(4), &json!(1))]);
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("0x2008000A") && e.contains("16 bits")), "{v}");
+    assert_eq!(contents().await, before);
+
+    // Lo que cabe se carga y se devuelve con el ancho de la memoria.
+    let (s, v) = load("0x0000FFFF a").await;
+    assert_eq!((s, &v["words"][0]["hex"], &v["words"][1]["hex"]), (StatusCode::OK, &json!("ffff"), &json!("000a")));
+    assert_eq!(contents().await[1], json!("000a"));
+
+    // El hexadecimal cargado en la memoria de un procesador vuelve desensamblado.
+    assert_eq!(synth(&app, "05_mini_mips32", "edu1k").await.0, StatusCode::OK);
+    let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": "hex", "source": "08000000" })).await;
+    assert_eq!((s, &v["words"][0]["asm"]), (StatusCode::OK, &json!("j 0x00000000")), "{v}");
+
+    // En ensamblador, un fichero con solo comentarios tampoco es un programa.
+    let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": "mips", "source": "# fin\n" })).await;
+    assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_EMPTY"]), "{v}");
+}
+
 #[tokio::test]
 async fn inputs_step_and_vcd() {
     let app = fpga_server::api::router();
@@ -243,4 +282,88 @@ async fn sessions_are_isolated() {
     post(&app, "/api/sim/step", json!({ "cycles": 7, "session": "a" })).await;
     assert_eq!(get(&app, "/api/sim/state?session=a").await.1["cycle"], json!(7));
     assert_eq!(get(&app, "/api/sim/state?session=b").await.1["cycle"], json!(0));
+}
+
+/// La interfaz compara estos identificadores para no pintar el estado de un diseño sobre el plano de otro.
+#[tokio::test]
+async fn every_state_names_its_design() {
+    let app = fpga_server::api::router();
+    let e = example("05_mini_mips32").expect("ejemplo");
+    let body = json!({ "source": e.verilog, "pcf": e.pcf, "device_id": "edu1k", "tag": "huella-1" });
+    let (s, first) = post(&app, "/api/synthesize", body.clone()).await;
+    assert_eq!((s, &first["tag"]), (StatusCode::OK, &json!("huella-1")), "{first}");
+    assert!(first["design"].is_u64());
+
+    let load = json!({ "memory": "imem", "mode": "hex", "source": "0" });
+    let states = [
+        get(&app, "/api/sim/state").await.1,
+        post(&app, "/api/sim/inputs", json!({ "switches": 1 })).await.1,
+        post(&app, "/api/sim/step", json!({ "cycles": 2 })).await.1,
+        post(&app, "/api/sim/reset", json!({})).await.1,
+        post(&app, "/api/bram/load", load).await.1["state"].clone(),
+    ];
+    for v in states {
+        assert_eq!(v["design"], first["design"], "{v}");
+    }
+
+    // Repetir la misma síntesis es otro diseño: la placa ha vuelto a empezar.
+    let (_, second) = post(&app, "/api/synthesize", body).await;
+    assert_ne!(second["design"], first["design"]);
+    let (_, report) = get(&app, "/api/report").await;
+    assert_eq!((&report["design"], &report["tag"]), (&second["design"], &json!("huella-1")));
+    assert_eq!(get(&app, "/api/sim/state").await.1["design"], second["design"]);
+
+    // Sin huella no se inventa ninguna, y una enorme se recorta.
+    assert!(synth(&app, "01_alu_8bit", "tiny256").await.1["tag"].is_null());
+    let long = json!({ "source": e.verilog, "device_id": "edu1k", "tag": "x".repeat(100_000) });
+    let (_, v) = post(&app, "/api/synthesize", long).await;
+    assert!(v["tag"].as_str().is_some_and(|t| t.chars().count() <= 65));
+}
+
+/// El analizador necesita saber qué señales son relojes aunque solo alimenten una BRAM y se llamen de otra forma.
+#[tokio::test]
+async fn report_lists_the_board_clocks() {
+    let app = fpga_server::api::router();
+    let bram = "module b(input reloj_x, input [5:0] sw, output reg [7:0] led); reg [7:0] m[0:63];
+        initial m[1] = 5; always @(posedge reloj_x) led <= m[sw]; endmodule";
+    let pins = "set_io sw[5:0] SW[5:0]\nset_io led[7:0] LED[7:0]\n";
+    let manual = "module c(input clk, input btn, output reg [3:0] n, output reg q);
+        always @(posedge btn) n <= n + 1; always @(posedge clk) q <= ~q; endmodule";
+    let comb = "module d(input clk, output o); assign o = clk; endmodule";
+    let cases = [(bram, pins, json!(["reloj_x"])), (manual, "", json!(["clk"])), (comb, "", json!(["clk"]))];
+    for (source, pcf, clocks) in cases {
+        let (s, v) = post(&app, "/api/synthesize", json!({ "source": source, "pcf": pcf, "device_id": "edu1k" })).await;
+        assert_eq!((s, &v["clocks"]), (StatusCode::OK, &clocks), "{v}");
+    }
+}
+
+/// `\x[0] ` es un registro distinto del bit 0 de `x`, y un `n19` del usuario, de los que inventa la síntesis.
+#[tokio::test]
+async fn net_names_are_unique() {
+    let app = fpga_server::api::router();
+    let user: Vec<String> = (2..40).map(|i| format!("n{i}")).collect();
+    let source = format!(
+        "module t(input clk, input [1:0] sw, output [3:0] led, output [37:0] y);
+         reg \\x[0] ; reg [1:0] x; reg {regs};
+         always @(posedge clk) begin \\x[0] <= ~\\x[0] ; x <= x + sw; {{{chain}}} <= {{{chain}}} + 3; end
+         assign led = {{\\x[0] , x, x[0] & ~\\x[0] }}; assign y = {{{chain}}}; endmodule",
+        regs = user.join(", "),
+        chain = user.join(", "),
+    );
+    let pcf = "set_io led[3:0] LED[3:0]\nset_io y[15:0] SEG_VAL[15:0]\n";
+    let (s, v) = post(&app, "/api/synthesize", json!({ "source": source, "pcf": pcf, "device_id": "edu1k" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let names = |cells: &str, field: &str| -> Vec<String> {
+        let list = v["floorplan"][cells].as_array().expect("celdas");
+        list.iter().map(|c| c[field].as_str().expect("nombre").to_string()).collect()
+    };
+    let regs = names("dffs", "q");
+    for wanted in ["\\x[0]", "x[0]", "x[1]", "n19"] {
+        assert_eq!(regs.iter().filter(|n| *n == wanted).count(), 1, "{wanted}: {regs:?}");
+    }
+    let mut all = [regs, names("luts", "output")].concat();
+    let total = all.len();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), total, "{all:?}");
 }
