@@ -21,7 +21,7 @@ export class MemoryGrid {
     new ResizeObserver(() => this.memory && this.arrange()).observe(this.node);
   }
 
-  /** Olvida el contenido anterior: lo próximo que llegue no se considera un cambio. */
+  /** Olvida el contenido anterior: lo próximo que llegue no se considera un cambio. Conserva la página. */
   forget() {
     this.memory = null;
     this.cycle = null;
@@ -30,7 +30,9 @@ export class MemoryGrid {
 
   show(memory, cycle) {
     const same = this.memory?.name === memory.name;
-    if (!same) this.page = 0;
+    const shape = `${memory.name} ${memory.width} ${memory.depth}`;
+    if (shape !== this.shape) this.page = 0;
+    this.shape = shape;
     if (!same || cycle < this.cycle) this.changed = new Set();
     else if (cycle !== this.cycle) this.changed = new Set(memory.words.flatMap((w, i) => (w === this.memory.words[i] ? [] : [i])));
     this.memory = memory;
@@ -39,8 +41,7 @@ export class MemoryGrid {
   }
 
   arrange() {
-    const { name, width, depth } = this.memory;
-    const layout = `${name} ${width} ${depth} ${this.wordsPerRow()}`;
+    const layout = `${this.shape} ${this.page} ${this.wordsPerRow()}`;
     if (layout !== this.layout) this.build(layout);
     this.fill();
   }
@@ -56,8 +57,7 @@ export class MemoryGrid {
   turn(by) {
     const pages = Math.ceil(this.memory.depth / PAGE);
     this.page = (this.page + by + pages) % pages;
-    this.build(this.layout);
-    this.fill();
+    this.arrange();
   }
 
   build(layout) {
