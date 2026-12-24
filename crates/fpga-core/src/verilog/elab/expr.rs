@@ -250,6 +250,13 @@ impl<'s> Elab<'_, 's, '_> {
         self.error("NOT_CONSTANT", format!("{what} no es constante y aquí hace falta un valor constante"), loc)
     }
 
+    /// Índice constante fuera de rango. Dentro de una función evaluada con argumentos constantes el valor
+    /// puede venir de una variable: se reintenta expandiéndola como lógica, donde ese índice es dinámico.
+    fn bad_index<T>(&mut self, msg: String, loc: Loc) -> R<T> {
+        self.not_const |= self.func_floor.is_some();
+        self.error("OUT_OF_RANGE", msg, loc)
+    }
+
     /// Valor como `integer` de Verilog (32 bits con signo).
     pub(super) fn eval_integer(&mut self, scope: ScopeId, e: &Expr<'s>) -> R<Bits> {
         let (v, signed) = self.eval_const(scope, e, 32)?;
@@ -303,10 +310,13 @@ impl<'s> Elab<'_, 's, '_> {
         Ok((self.elab(scope, e, ty)?, ty.signed))
     }
 
-    /// Lado derecho de una asignación a `width` bits, con el aviso de truncamiento.
+    /// Lado derecho de una asignación a `width` bits, con el aviso de truncamiento. `port`: es la conexión
+    /// de un puerto de entrada.
     pub(super) fn assigned(&mut self, scope: ScopeId, e: &Expr<'s>, width: u32, loc: Loc, port: bool) -> R<Ir> {
         let t = self.type_of(scope, e)?;
-        let ir = self.elab(scope, e, Ty { width: t.width.max(width), signed: t.signed })?;
+        // Como Yosys e Icarus: el puerto no da contexto a la expresión, solo extiende su resultado.
+        let context = if port { t.width } else { t.width.max(width) };
+        let ir = self.elab(scope, e, Ty { width: context, signed: t.signed })?;
         if let Some(b) = fold::as_const(&ir) {
             let b = b.clone();
             self.warn_const_width(&b, width, loc);
@@ -687,7 +697,7 @@ impl<'s> Elab<'_, 's, '_> {
             let Some(low) = hit else {
                 let shown = value.map_or("demasiado grande".to_string(), |v| v.to_string());
                 let msg = format!("índice {shown} fuera del rango [{left}:{right}] de '{}'", id.name);
-                return self.error("OUT_OF_RANGE", msg, index.loc);
+                return self.bad_index(msg, index.loc);
             };
             let below = (-low).max(0) as u32;
             let above = (low + extra + 1 - total as i64).max(0) as u32;
@@ -707,7 +717,7 @@ impl<'s> Elab<'_, 's, '_> {
                 Some(v) => Ok(Ir::constant(Bits::from_u64(bits, (v - low) as u64))),
                 None => {
                     let msg = format!("índice fuera del rango [{low}:{high}] de la memoria '{}'", id.name);
-                    self.error("OUT_OF_RANGE", msg, index.loc)
+                    self.bad_index(msg, index.loc)
                 }
             };
         }
