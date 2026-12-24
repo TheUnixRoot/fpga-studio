@@ -114,23 +114,34 @@ impl Bits {
     /// `width` bits desde `lsb`; las posiciones fuera de rango leen 0.
     pub fn slice(&self, lsb: u32, width: u32) -> Self {
         let mut r = Bits::zero(width);
-        let ws = (lsb / 64) as usize;
-        let sh = lsb % 64;
-        for i in 0..r.words.len() {
-            let lo = self.words.get(ws + i).copied().unwrap_or(0);
-            let hi = self.words.get(ws + i + 1).copied().unwrap_or(0);
-            r.words[i] = if sh == 0 { lo } else { (lo >> sh) | (hi << (64 - sh)) };
+        for (i, w) in r.words.iter_mut().enumerate() {
+            *w = self.word_at(lsb as usize + 64 * i);
         }
         r.mask();
         r
     }
+    /// 64 bits desde `lsb`; las posiciones fuera de rango leen 0.
+    fn word_at(&self, lsb: usize) -> u64 {
+        let word = |i: usize| self.words.get(i).copied().unwrap_or(0);
+        let (i, sh) = (lsb / 64, lsb % 64);
+        if sh == 0 {
+            word(i)
+        } else {
+            (word(i) >> sh) | (word(i + 1) << (64 - sh))
+        }
+    }
     /// Escribe `v` a partir de `lsb`; lo que caiga fuera se ignora.
     pub fn write_slice(&mut self, lsb: u32, v: &Bits) {
-        for i in 0..v.width {
-            match lsb.checked_add(i) {
-                Some(p) if p < self.width => self.set_bit(p, v.bit(i)),
-                _ => break,
-            }
+        let len = v.width.min(self.width.saturating_sub(lsb));
+        let mut done = 0;
+        while done < len {
+            // Lo que falta para completar la palabra de destino.
+            let (word, sh) = ((lsb + done) / 64, (lsb + done) % 64);
+            let n = (64 - sh).min(len - done);
+            let mask = (u64::MAX >> (64 - n)) << sh;
+            let w = &mut self.words[word as usize];
+            *w = (*w & !mask) | (v.word_at(done as usize) << sh & mask);
+            done += n;
         }
     }
     /// Concatenación `{hi, lo}`.
@@ -340,6 +351,36 @@ mod tests {
                         Bits::concat(&Bits::from_u64(64, (v >> 64) as u64), &Bits::from_u64(64, v as u64))
                     })
                 );
+            }
+        }
+    }
+
+    /// `write_slice` y `slice` trabajan por palabras: deben coincidir con la definición bit a bit.
+    #[test]
+    fn slices_match_bit_by_bit() {
+        let mut v = Bits::zero(200);
+        (0..200).filter(|i| i * i % 7 < 3).for_each(|i| v.set_bit(i, true));
+        for (target, lsb, width) in [
+            (300, 0, 200),
+            (300, 63, 65),
+            (300, 64, 64),
+            (300, 61, 200),
+            (130, 100, 200),
+            (64, 64, 5),
+            (8, u32::MAX, 9),
+        ] {
+            for base in [Bits::zero(target), Bits::ones(target)] {
+                let part = v.slice(3, width);
+                (0..width).for_each(|i| assert_eq!(part.bit(i), v.bit(3 + i)));
+                let mut got = base.clone();
+                got.write_slice(lsb, &part);
+                let mut want = base;
+                for (i, bit) in part.iter().enumerate() {
+                    if let Some(p) = lsb.checked_add(i as u32) {
+                        want.set_bit(p, bit);
+                    }
+                }
+                assert_eq!(got, want, "{target} {lsb} {width}");
             }
         }
     }

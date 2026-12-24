@@ -99,13 +99,15 @@ pub fn lower(design: &Design) -> Result<(LogicDesign, Vec<Diagnostic>), Vec<Diag
 /// Las memorias pequeñas con accesos imposibles para una BRAM se convierten en registros (ver `memregs`).
 pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
     let mut pending = mixed_memories(design);
+    let mut work = 0;
     if pending.is_empty() {
-        let mut lw = Lowerer::new(design, &[]);
+        let mut lw = Lowerer::new(design, &[], 0);
         lw.run()?;
         if lw.unmappable.is_empty() {
             return lw.finish();
         }
-        pending = lw.unmappable;
+        pending = std::mem::take(&mut lw.unmappable);
+        work = lw.g.work();
     }
     let mut converted = Unmappable::new();
     let mut notes = Vec::new();
@@ -115,8 +117,10 @@ pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
         notes.extend(register_memories(design, &pending, &converted)?);
         converted.append(&mut pending);
         let (rewritten, banks) = memregs::to_registers(design, |m| converted.contains_key(&m));
-        let mut lw = Lowerer::new(&rewritten, &banks);
+        // El presupuesto de trabajo es común a todas las pasadas: si no, cada una podría agotarlo.
+        let mut lw = Lowerer::new(&rewritten, &banks, work);
         lw.run()?;
+        work = lw.g.work();
         if lw.unmappable.is_empty() {
             lw.diags = notes;
             return lw.finish();
@@ -378,7 +382,10 @@ fn count_uses(root: &Expr, uses: &mut [u32]) {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(d: &'a Design, banks: &[Bank]) -> Self {
+    /// `spent`: trabajo ya consumido por pasadas anteriores.
+    fn new(d: &'a Design, banks: &[Bank], spent: usize) -> Self {
+        let mut g = Gates::new();
+        g.charge(spent);
         let mut base = Vec::with_capacity(d.signals.len());
         let mut total = 0usize;
         for s in &d.signals {
@@ -387,7 +394,7 @@ impl<'a> Lowerer<'a> {
         }
         Lowerer {
             d,
-            g: Gates::new(),
+            g,
             diags: Vec::new(),
             base,
             lits: vec![Lit::FALSE; total],

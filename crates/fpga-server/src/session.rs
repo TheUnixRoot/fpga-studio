@@ -5,8 +5,8 @@ use fpga_core::workbench::Workbench;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Sesiones simultáneas; al superar el máximo se descarta la que lleva más tiempo sin usarse.
-pub const MAX_SESSIONS: usize = 32;
+/// Sesiones simultáneas (varias aulas); al superar el máximo se descarta la que lleva más tiempo sin usarse.
+pub const MAX_SESSIONS: usize = 128;
 /// Memoria aproximada de todas las sesiones: unos pocos diseños enormes desalojan a los menos usados.
 const MAX_WEIGHT: usize = 384 << 20;
 
@@ -71,13 +71,16 @@ impl Sessions {
     /// Instala el diseño de la petición `ticket`, salvo que la sesión ya tenga el de otra posterior: las
     /// síntesis concurrentes pueden terminar en cualquier orden y debe quedar la última pedida.
     pub fn insert(&self, id: &str, ticket: u64, lab: Lab) {
+        // Liberar un diseño enorme lleva milisegundos: se hace al salir, ya sin el cerrojo, que también
+        // toman las peticiones atendidas en el reactor.
+        let mut dropped = Vec::new();
         let mut inner = lock(&self.0);
         inner.clock += 1;
         let last_use = inner.clock;
         if inner.labs.get(id).is_some_and(|s| s.ticket > ticket) {
             return;
         }
-        inner.labs.insert(id.to_string(), Slot { last_use, ticket, lab: Arc::new(lab) });
+        dropped.extend(inner.labs.insert(id.to_string(), Slot { last_use, ticket, lab: Arc::new(lab) }));
         // El recién llegado es el más reciente: nunca se desaloja a sí mismo.
         while inner.labs.len() > 1
             && (inner.labs.len() > MAX_SESSIONS
@@ -86,7 +89,7 @@ impl Sessions {
             let Some(oldest) = inner.labs.iter().min_by_key(|(_, s)| s.last_use).map(|(k, _)| k.clone()) else {
                 break;
             };
-            inner.labs.remove(&oldest);
+            dropped.extend(inner.labs.remove(&oldest));
         }
     }
 

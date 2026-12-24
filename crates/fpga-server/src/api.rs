@@ -33,8 +33,7 @@ pub const MAX_CYCLES: u64 = 100_000;
 const STEP_BUDGET: Duration = Duration::from_millis(1500);
 /// Con otras simulaciones en cola el turno se acorta para que todas las placas avancen, hasta este mínimo.
 const MIN_STEP_BUDGET: Duration = Duration::from_millis(50);
-/// Peticiones en cola a partir de las que se responde «servidor saturado». La de síntesis es por hueco:
-/// la espera debe quedar por debajo del plazo de inactividad de la conexión.
+/// Peticiones en cola a partir de las que se responde «servidor saturado». La de síntesis es por hueco.
 const SYNTH_QUEUE_PER_SLOT: usize = 16;
 const MAX_SIM_QUEUE: usize = 256;
 

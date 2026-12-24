@@ -64,6 +64,24 @@ async fn oversized_bodies_are_refused() {
     }
 }
 
+/// Cada cuerpo reservaba memoria a trozos: varios a medias se bloqueaban entre sí y fallaban todos.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_large_bodies_take_turns() {
+    let app = fpga_server::api::router();
+    let body = axum::body::Bytes::from(json!({ "source": "/".repeat(15 << 20), "device_id": "lab4k" }).to_string());
+    let start = Instant::now();
+    let jobs: Vec<_> = (0..8)
+        .map(|_| {
+            let (app, body) = (app.clone(), body.clone());
+            tokio::spawn(async move { post(&app, "/api/synthesize", JSON, body).await.0 })
+        })
+        .collect();
+    for j in jobs {
+        assert_eq!(j.await.expect("tarea"), StatusCode::BAD_REQUEST);
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 /// Otra página web puede enviar formularios y `text/plain` sin permiso, pero no JSON.
 #[tokio::test]
 async fn cross_site_requests_are_refused() {

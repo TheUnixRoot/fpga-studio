@@ -18,12 +18,12 @@ const SMALL: usize = 128 * 1024;
 /// Memoria total para cuerpos grandes en vuelo.
 const BUDGET: usize = 80 * 1024 * 1024;
 const UNIT: usize = 1024;
-/// La reserva crece a medida que llegan los datos: anunciar un tamaño enorme no acapara nada.
-const STEP: usize = 512 * 1024;
 const MAX_DISCARD: usize = 64 * 1024 * 1024;
 /// Espera máxima por un fragmento y por el cuerpo completo.
 const STALL: Duration = Duration::from_secs(10);
 const TOTAL: Duration = Duration::from_secs(60);
+/// Espera máxima a que otros cuerpos grandes liberen memoria.
+const MEMORY_WAIT: Duration = Duration::from_secs(30);
 
 /// Presupuesto común de memoria para los cuerpos grandes.
 pub struct Budget(Arc<Semaphore>);
@@ -53,7 +53,7 @@ impl<T: DeserializeOwned + Send + 'static, const MAX: usize> FromRequest<Shared>
             if length.is_some_and(|n| n > MAX) {
                 return Err(discard(&mut body, MAX).await);
             }
-            read_all(&mut body, MAX, &st.bodies).await
+            read_all(&mut body, MAX, length.unwrap_or(MAX), &st.bodies).await
         };
         let (bytes, permit) = timeout_at(end, read).await.unwrap_or_else(|_| Err(too_slow()))?;
         let parse = move || serde_json::from_slice(&bytes).map_err(|e| ApiError::bad(describe(&e)));
@@ -106,30 +106,33 @@ async fn discard(body: &mut Body, max: usize) -> ApiError {
     too_big(max)
 }
 
+/// `expected`: tamaño anunciado, o el máximo si se desconoce.
 async fn read_all(
     body: &mut Body,
     max: usize,
+    expected: usize,
     budget: &Budget,
 ) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>), ApiError> {
     let mut out = Vec::new();
     let mut permit: Option<OwnedSemaphorePermit> = None;
-    let mut room = SMALL;
     while let Some(data) = chunk(body).await? {
         let len = out.len() + data.len();
         if len > max {
             drop((out, permit));
             return Err(discard(body, max).await);
         }
-        while len > room {
-            // El cuerpo y el texto que se extrae de él conviven en memoria.
-            let units = (2 * STEP / UNIT) as u32;
-            let wait = timeout(STALL, budget.0.clone().acquire_many_owned(units)).await;
-            let more = wait.ok().and_then(Result::ok).ok_or_else(ApiError::busy)?;
-            match &mut permit {
-                Some(p) => p.merge(more),
-                None => permit = Some(more),
+        if len > SMALL && permit.is_none() {
+            // Todo de una vez: si cada cuerpo ampliara su reserva sobre la marcha, varios a medias se
+            // bloquearían entre sí. El cuerpo y el texto que se extrae de él conviven en memoria.
+            let units = (2 * expected).div_ceil(UNIT) as u32;
+            match timeout(MEMORY_WAIT, budget.0.clone().acquire_many_owned(units)).await {
+                Ok(Ok(p)) => permit = Some(p),
+                _ => {
+                    drop(out);
+                    discard(body, max).await;
+                    return Err(ApiError::busy());
+                }
             }
-            room += STEP;
         }
         out.extend_from_slice(&data);
     }
