@@ -274,3 +274,7 @@ scripts/build_targets.sh         # binarios de Linux y, si se puede, Windows en 
 | `web/` | Interfaz en HTML, CSS y módulos ES, incrustada en el binario; sin Node ni dependencias |
 | `STATE.md` | Estado de los hitos y decisiones de diseño |
 
+
+## Licencia
+
+[Apache 2.0](LICENSE).
