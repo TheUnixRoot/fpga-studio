@@ -21,8 +21,6 @@
 //      0x000 - 0x3FF   dmem, 256 palabras (el mapa se repite cada 1 KiB)
 //      0x0F0 - 0x0FF   entrada/salida; tapa a dmem en esas direcciones
 //           LW de 0xF0 -> interruptores        SW en 0xFC -> LED y visualizador
-//                                              SW en 0xF8 -> píxel de la pantalla VGA:
-//                                                 {8'b0, y[5:0], x[5:0], rgb[11:0]}
 //
 //  Las tres memorias tienen lectura asíncrona y escritura síncrona, con un máximo de
 //  2 lecturas + 1 escritura: cada una ocupa exactamente un bloque BRAM.
@@ -32,11 +30,7 @@ module mini_rv32i (
     input  wire        rst,        // reset síncrono: pc = 0
     input  wire [15:0] sw,
     output wire [15:0] led,
-    output wire [15:0] seg_val,
-    output wire [5:0]  vga_x,      // píxel: se pinta en el flanco en que vga_we = 1
-    output wire [5:0]  vga_y,
-    output wire [11:0] vga_rgb,
-    output wire        vga_we
+    output wire [15:0] seg_val
 );
     reg [31:0] imem [0:255];       // programa
     reg [31:0] regs [0:31];        // banco de registros
@@ -44,8 +38,6 @@ module mini_rv32i (
 
     reg [9:0]  pc;
     reg [15:0] salida;
-    reg [23:0] pixel;
-    reg        pixel_we;
 
     // ------------------------------------------------------------------ Búsqueda
     wire [31:0] instr;
@@ -147,13 +139,6 @@ module mini_rv32i (
             salida <= val_rs2[15:0];
     end
 
-    // El píxel sale por biestables: la pantalla no alarga el camino crítico. pixel puede
-    // cambiar siempre (sin multiplexor de retención), porque solo cuenta con pixel_we.
-    always @(posedge clk) begin
-        pixel    <= val_rs2[23:0];
-        pixel_we <= es_sw && es_io && (suma[3:2] == 2'b10) && !rst;
-    end
-
     // -------------------------------------------------------- Contador de programa
     wire       iguales, salta;
     wire [7:0] pc_mas_1, destino;  // en palabras
@@ -188,18 +173,12 @@ module mini_rv32i (
 
     assign led     = salida;
     assign seg_val = salida;
-    assign vga_y   = pixel[23:18];
-    assign vga_x   = pixel[17:12];
-    assign vga_rgb = pixel[11:0];
-    assign vga_we  = pixel_we;
 
     // --------------------------------------------------------- Contenido inicial
     integer i;
     initial begin
-        pc       = 10'd0;
-        salida   = 16'h0000;
-        pixel    = 24'h00_0000;
-        pixel_we = 1'b0;
+        pc     = 10'd0;
+        salida = 16'h0000;
         for (i = 0; i < 32; i = i + 1)
             regs[i] = 32'h0000_0000;
         for (i = 0; i < 256; i = i + 1) begin
