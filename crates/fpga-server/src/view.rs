@@ -3,6 +3,7 @@
 use fpga_core::examples::{Example, ProgramPreset};
 use fpga_core::flow::Compiled;
 use fpga_core::netlist::{NetId, Netlist};
+use fpga_core::pnr::Utilization;
 use fpga_core::sim::Simulator;
 use fpga_core::softcore_asm::{disassemble, Isa, Program};
 use fpga_core::techmap::Goal;
@@ -75,12 +76,15 @@ pub fn summary(c: &Compiled) -> Value {
     if let Some(t) = timing.as_object_mut() {
         t.remove("segments");
     }
+    let Utilization { resources, dsp, .. } = &c.pnr.utilization;
+    let utilization: Vec<_> = resources.iter().chain([dsp]).collect();
     json!({
         "ok": true,
         "name": c.netlist.name,
         "device": { "id": c.device.id, "name": c.device.name },
         "goal": goal(c),
-        "utilization": c.pnr.utilization.resources,
+        "utilization": utilization,
+        "options": c.options,
         "stats": c.stats,
         "timing": timing,
         "memories": memories(&c.netlist),
@@ -262,7 +266,7 @@ pub fn summary_text(c: &Compiled) -> String {
     let mut o = String::new();
     let t = &c.timing;
     let _ = writeln!(o, "Diseño '{}' en {}", c.netlist.name, c.device.name);
-    for r in &c.pnr.utilization.resources {
+    for r in c.pnr.utilization.resources.iter().chain([&c.pnr.utilization.dsp]) {
         let _ = writeln!(o, "  {:<5} {:>5} / {:<5} {:>5.1} %", r.kind, r.used, r.available, r.percent);
     }
     match t.fmax_mhz {

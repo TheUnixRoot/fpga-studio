@@ -46,6 +46,20 @@ pub struct DelayModel {
     pub t_fanout_max: f64,
     /// Buffer de un pad de entrada o de salida.
     pub t_io: f64,
+    /// Tiempo que un dato debe seguir estable tras el flanco en cualquier entrada síncrona.
+    pub t_hold: f64,
+    /// Factores → producto de un DSP sin registro de salida.
+    pub t_dsp: f64,
+    /// Establecimiento de los factores en un DSP registrado: multiplican antes del registro.
+    pub t_dsp_setup: f64,
+    /// Flanco de reloj → producto de un DSP registrado.
+    pub t_dsp_clk_q: f64,
+    /// Entrada a la cadena de acarreo desde la LUT del slot o desde el tejido general.
+    pub t_carry_in: f64,
+    /// Salto de la cadena de acarreo de un bit al siguiente, también entre CLB vecinos.
+    pub t_carry_hop: f64,
+    /// Acarreo → bit de suma.
+    pub t_carry_sum: f64,
 }
 
 impl DelayModel {
@@ -61,6 +75,13 @@ impl DelayModel {
         t_fanout_per_sink: 0.02,
         t_fanout_max: 0.40,
         t_io: 0.60,
+        t_hold: 0.10,
+        t_dsp: 2.60,
+        t_dsp_setup: 2.10,
+        t_dsp_clk_q: 0.45,
+        t_carry_in: 0.12,
+        t_carry_hop: 0.06,
+        t_carry_sum: 0.18,
     };
 
     /// Retardo de una conexión rutada de `hops` saltos en un net con `fanout` sumideros.
@@ -73,6 +94,14 @@ impl DelayModel {
 /// Posición de un bloque BRAM: ocupa los *tiles* `(x, y)..=(x, y + 3)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BramSite {
+    pub x: u16,
+    pub y: u16,
+}
+
+/// Posición de un bloque DSP. Como en las Spartan-3, cada multiplicador está pegado a un bloque BRAM y comparte
+/// con él las conexiones al tejido de los *tiles* `(x, y)..=(x, y + 3)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DspSite {
     pub x: u16,
     pub y: u16,
 }
@@ -97,6 +126,8 @@ pub struct Device {
     pub lut4: usize,
     pub dff: usize,
     pub bram: usize,
+    /// Multiplicadores de 18×18.
+    pub dsp: usize,
     pub io: usize,
     /// Dimensiones de la rejilla de *tiles*, anillo de E/S incluido.
     pub width: u16,
@@ -106,6 +137,9 @@ pub struct Device {
     /// Coordenadas `x` de las columnas de BRAM.
     pub bram_columns: Vec<u16>,
     pub bram_sites: Vec<BramSite>,
+    /// Coordenadas `x` de las columnas de DSP: cada una acompaña a la de BRAM con la misma `x`.
+    pub dsp_columns: Vec<u16>,
+    pub dsp_sites: Vec<DspSite>,
     /// En sentido horario desde la esquina superior izquierda.
     pub pads: Vec<Pad>,
     pub delays: DelayModel,
@@ -113,20 +147,22 @@ pub struct Device {
 
 impl Device {
     /// `bram_after[i]`: número de columnas de CLB a la izquierda de la columna de BRAM `i` (creciente).
+    /// Las últimas `dsp_cols` columnas de BRAM llevan al lado una de DSP.
     fn build(
         id: &'static str,
         name: &'static str,
         side: u16,
         bram_after: &[u16],
+        dsp_cols: usize,
         io: usize,
         channel_capacity: u16,
     ) -> Self {
         let bram_columns: Vec<u16> = (1u16..).zip(bram_after).map(|(i, &c)| c + i).collect();
         let (width, height) = (side + 2 + bram_columns.len() as u16, side + 2);
-        let bram_sites: Vec<BramSite> = bram_columns
-            .iter()
-            .flat_map(|&x| (0..side / BRAM_ROWS).map(move |r| BramSite { x, y: 1 + r * BRAM_ROWS }))
-            .collect();
+        let rows = |&x: &u16| (0..side / BRAM_ROWS).map(move |r| (x, 1 + r * BRAM_ROWS));
+        let bram_sites: Vec<BramSite> = bram_columns.iter().flat_map(rows).map(|(x, y)| BramSite { x, y }).collect();
+        let dsp_columns = bram_columns[bram_columns.len().saturating_sub(dsp_cols)..].to_vec();
+        let dsp_sites: Vec<DspSite> = dsp_columns.iter().flat_map(rows).map(|(x, y)| DspSite { x, y }).collect();
         let ring: Vec<(u16, u16)> = (1..width - 1)
             .map(|x| (x, 0))
             .chain((1..height - 1).map(|y| (width - 1, y)))
@@ -148,12 +184,15 @@ impl Device {
             lut4: bels,
             dff: bels,
             bram: bram_sites.len(),
+            dsp: dsp_sites.len(),
             io,
             width,
             height,
             channel_capacity,
             bram_columns,
             bram_sites,
+            dsp_columns,
+            dsp_sites,
             pads,
             delays: DelayModel::DEFAULT,
         }
@@ -197,9 +236,9 @@ impl Device {
 
 static DEVICES: LazyLock<[Device; 3]> = LazyLock::new(|| {
     [
-        Device::build("tiny256", "Tiny-256", 8, &[4], 48, 40),
-        Device::build("edu1k", "Edu-1K", 16, &[4, 12], 96, 64),
-        Device::build("lab4k", "Lab-4K", 32, &[8, 24], 128, 128),
+        Device::build("tiny256", "Tiny-256", 8, &[4], 0, 48, 40),
+        Device::build("edu1k", "Edu-1K", 16, &[4, 12], 1, 96, 64),
+        Device::build("lab4k", "Lab-4K", 32, &[8, 24], 2, 128, 128),
     ]
 });
 
@@ -229,6 +268,14 @@ mod tests {
                 ("Lab-4K", 4096, 4096, 16, 128, 36, 34)
             ]
         );
+    }
+
+    #[test]
+    fn dsp_columns_sit_next_to_bram_columns() {
+        assert_eq!(devices().iter().map(|d| d.dsp).collect::<Vec<_>>(), [0, 4, 16]);
+        for d in devices() {
+            assert!(d.dsp_sites.iter().all(|s| d.bram_sites.iter().any(|b| (b.x, b.y) == (s.x, s.y))));
+        }
     }
 
     #[test]

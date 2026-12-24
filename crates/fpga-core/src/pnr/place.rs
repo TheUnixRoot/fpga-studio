@@ -2,12 +2,15 @@
 //!
 //! Coste = Σ semiperímetro(net)·q(pines) + Σ peso(conexión crítica)·distancia. Ambos términos se miden
 //! en saltos, y los pesos se recalculan en cada temperatura con un STA estimado.
+//!
+//! Una cadena de acarreo es una macro: sus bits ocupan slots consecutivos de una columna de CLB, hacia abajo, y se
+//! mueven en bloque desalojando a los BLE sueltos que encuentran.
 
 use super::pack::Packed;
-use super::{BelLoc, BramLoc, IoLoc, PhysNets, Pin};
+use super::{BelLoc, BramLoc, DspLoc, IoLoc, PhysNets, Pin};
 use crate::device::{Device, BELS_PER_CLB};
 use crate::netlist::Netlist;
-use crate::sta::{wire_delay, TimingGraph};
+use crate::sta::TimingGraph;
 use std::collections::BinaryHeap;
 
 const SEED: u64 = 0x5EED_F96A_0C1B_2D37;
@@ -25,6 +28,8 @@ const TIMING_WEIGHT: f32 = 24.0;
 const SHARPNESS: std::ops::RangeInclusive<u32> = 4..=48;
 /// Inercia de los pesos entre temperaturas: sin ella dos caminos casi críticos se turnan sin mejorar.
 const WEIGHT_INERTIA: f32 = 0.6;
+/// Veces que se intenta mover una cadena de acarreo por cada una de un BLE.
+const CHAIN_ATTEMPTS: usize = 3;
 /// Los nets con más pines no aportan información de vecindad.
 const ORDER_MAX_PINS: usize = 48;
 
@@ -40,6 +45,11 @@ impl Rng {
     }
     fn below(&mut self, n: usize) -> usize {
         (((self.next() >> 32) * n as u64) >> 32) as usize
+    }
+    /// Índice de `0..len` a distancia máxima `range` de `at`.
+    fn near(&mut self, at: usize, range: usize, len: usize) -> usize {
+        let (lo, hi) = (at.saturating_sub(range), (at + range).min(len - 1));
+        lo + self.below(hi - lo + 1)
     }
     fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
@@ -233,13 +243,40 @@ struct Critical {
 enum Class {
     Ble,
     Bram,
+    Dsp,
     Io,
+}
+
+/// Columna de CLB y slot (contado desde lo alto de la columna) en los que empieza una cadena de acarreo.
+#[derive(Clone, Copy)]
+pub(super) struct ChainSpot {
+    col: u16,
+    slot: u16,
+}
+
+/// Reparte las cadenas de acarreo por columnas, de la más larga a la más corta en la primera en la que caben.
+/// Cada una empieza en un CLB nuevo; si así no hay sitio, se ponen a continuación unas de otras.
+pub(super) fn stack_chains(netlist: &Netlist, device: &Device) -> Option<Vec<ChainSpot>> {
+    let len = |c: usize| netlist.carries[c].bits.len();
+    let mut order: Vec<usize> = (0..netlist.carries.len()).collect();
+    order.sort_by_key(|&c| std::cmp::Reverse(len(c)));
+    [BELS_PER_CLB, 1].into_iter().find_map(|align| {
+        let mut spots = vec![ChainSpot { col: 0, slot: 0 }; order.len()];
+        let mut used = vec![0usize; device.clb_cols.into()];
+        for &c in &order {
+            let col = used.iter().position(|u| u + len(c) <= usize::from(device.clb_rows) * BELS_PER_CLB)?;
+            spots[c] = ChainSpot { col: col as u16, slot: used[col] as u16 };
+            used[col] += len(c).next_multiple_of(align);
+        }
+        Some(spots)
+    })
 }
 
 pub(super) struct Placement {
     pub luts: Vec<BelLoc>,
     pub dffs: Vec<BelLoc>,
     pub brams: Vec<BramLoc>,
+    pub dsps: Vec<DspLoc>,
     pub ios: Vec<IoLoc>,
     pub hpwl_initial: u64,
     pub hpwl_final: u64,
@@ -250,12 +287,17 @@ pub(super) struct Placement {
 struct Placer<'a> {
     device: &'a Device,
     graph: &'a TimingGraph<'a>,
-    /// Los bloques se numeran BLE, BRAM, E/S.
+    /// Los bloques se numeran BLE, BRAM, DSP, E/S.
     first_bram: usize,
+    first_dsp: usize,
     first_io: usize,
-    /// Tile de cada sitio: slots de CLB, BRAM y pads, en ese orden.
+    /// BLE de cada cadena de acarreo, y cadena de cada bloque (o `NONE`).
+    chains: Vec<Vec<u32>>,
+    chain_of: Vec<u32>,
+    /// Tile de cada sitio: slots de CLB, BRAM, DSP y pads, en ese orden.
     site_pos: Vec<[i16; 2]>,
     first_bram_site: usize,
+    first_dsp_site: usize,
     first_pad: usize,
     site_of: Vec<u32>,
     block_at: Vec<u32>,
@@ -271,8 +313,11 @@ struct Placer<'a> {
     arc_weight: Vec<f32>,
     critical: Vec<Critical>,
     critical_of: Csr<u32>,
-    // Memoria de trabajo de `propose`.
+    // Memoria de trabajo de `propose` y `propose_chain`.
     stamp: Vec<u32>,
+    critical_stamp: Vec<u32>,
+    /// Bloques movidos por `propose_chain` con su sitio anterior.
+    moved: Vec<(u32, u32)>,
     clock: u32,
     new_boxes: Vec<(u32, BBox)>,
     new_dists: Vec<(u32, i32)>,
@@ -284,9 +329,10 @@ pub(super) fn place(
     packed: &Packed,
     phys: &PhysNets,
     graph: &TimingGraph,
+    stack: &[ChainSpot],
 ) -> Placement {
     let mut p = Placer::new(netlist, device, packed, phys, graph);
-    p.initial();
+    p.initial(stack);
     p.refresh_boxes();
     let hpwl_initial = p.hpwl();
     let mut criticality = Vec::new();
@@ -305,12 +351,15 @@ impl<'a> Placer<'a> {
         graph: &'a TimingGraph<'a>,
     ) -> Self {
         let first_bram = packed.bles.len();
-        let first_io = first_bram + netlist.brams.len();
+        let first_dsp = first_bram + netlist.brams.len();
+        let first_io = first_dsp + netlist.dsps.len();
         let blocks = first_io + netlist.io_count();
         let to_block = |pin: Pin| match pin {
             Pin::Lut(i) => BlockPin::new(packed.lut_ble[i] as usize, 0),
             Pin::Dff(i) => BlockPin::new(packed.dff_ble[i] as usize, 0),
+            Pin::Carry { lut, .. } => BlockPin::new(packed.lut_ble[lut] as usize, 0),
             Pin::Bram { bram, row } => BlockPin::new(first_bram + bram, row),
+            Pin::Dsp { dsp, row } => BlockPin::new(first_dsp + dsp, row),
             Pin::Io(i) => BlockPin::new(first_io + i, 0),
         };
 
@@ -335,10 +384,19 @@ impl<'a> Placer<'a> {
         let arc_pins = graph
             .arcs
             .iter()
-            .map(|a| phys.global.binary_search(&a.net).is_err().then(|| (to_block(a.from), to_block(a.to))))
+            .map(|a| {
+                let routed = !a.dedicated && phys.global.binary_search(&a.net).is_err();
+                routed.then(|| (to_block(a.from), to_block(a.to)))
+            })
             .collect();
+        let chains: Vec<Vec<u32>> =
+            netlist.carries.iter().map(|c| c.bits.iter().map(|b| packed.lut_ble[b.lut]).collect()).collect();
+        let mut chain_of = vec![NONE; blocks];
+        for (i, c) in (0u32..).zip(&chains) {
+            c.iter().for_each(|&b| chain_of[b as usize] = i);
+        }
 
-        let mut site_pos = Vec::with_capacity(device.lut4 + device.bram + device.io);
+        let mut site_pos = Vec::with_capacity(device.lut4 + device.bram + device.dsp + device.io);
         for row in 0..device.clb_rows {
             for (x, y) in (0..device.clb_cols).filter_map(|col| device.clb_to_tile(col, row)) {
                 site_pos.extend([[x as i16, y as i16]; BELS_PER_CLB]);
@@ -346,6 +404,8 @@ impl<'a> Placer<'a> {
         }
         let first_bram_site = site_pos.len();
         site_pos.extend(device.bram_sites.iter().map(|s| [s.x as i16, s.y as i16]));
+        let first_dsp_site = site_pos.len();
+        site_pos.extend(device.dsp_sites.iter().map(|s| [s.x as i16, s.y as i16]));
         let first_pad = site_pos.len();
         site_pos.extend(device.pads.iter().map(|p| [p.x as i16, p.y as i16]));
 
@@ -353,14 +413,20 @@ impl<'a> Placer<'a> {
             device,
             graph,
             first_bram,
+            first_dsp,
             first_io,
+            chains,
+            chain_of,
             block_at: vec![NONE; site_pos.len()],
             site_pos,
             first_bram_site,
+            first_dsp_site,
             first_pad,
             site_of: vec![NONE; blocks],
             pos: vec![[0; 2]; blocks],
             stamp: vec![0; net_pins.len()],
+            critical_stamp: Vec::new(),
+            moved: Vec::new(),
             bbox: vec![BBox::default(); net_pins.len()],
             pins: Csr::from_lists(net_pins.iter()),
             nets_of: Csr::from_lists(nets_of.iter()),
@@ -381,8 +447,9 @@ impl<'a> Placer<'a> {
         self.pos[block] = self.site_pos[site];
     }
 
-    /// BLE sobre una curva de Hilbert desde la esquina superior izquierda (con pads en dos lados); después BRAM y pads en el sitio libre más próximo.
-    fn initial(&mut self) {
+    /// Cadenas de acarreo según `stack`; los demás BLE sobre una curva de Hilbert desde la esquina superior
+    /// izquierda (con pads en dos lados); después BRAM, DSP y pads en el sitio libre más próximo.
+    fn initial(&mut self, stack: &[ChainSpot]) {
         let blocks = self.site_of.len();
         let by_net: Vec<Vec<u32>> = (0..self.weight.len())
             .map(|n| {
@@ -391,8 +458,16 @@ impl<'a> Placer<'a> {
                 v
             })
             .collect();
-        let (bles, fixed): (Vec<usize>, Vec<usize>) =
-            connectivity_order(blocks, &by_net).into_iter().map(|b| b as usize).partition(|&b| b < self.first_bram);
+        let (bles, fixed): (Vec<usize>, Vec<usize>) = connectivity_order(blocks, &by_net)
+            .into_iter()
+            .map(|b| b as usize)
+            .filter(|&b| self.chain_of[b] == NONE)
+            .partition(|&b| b < self.first_bram);
+        for (c, spot) in stack.iter().enumerate() {
+            for k in 0..self.chains[c].len() {
+                self.assign(self.chains[c][k] as usize, self.chain_site(spot.col.into(), spot.slot.into(), k));
+            }
+        }
         let side = self.device.clb_cols;
         let clbs = self.first_bram.div_ceil(BELS_PER_CLB);
         // Menor cuadrado (potencia de dos) en el que caben los BLE.
@@ -400,15 +475,24 @@ impl<'a> Placer<'a> {
         while square < side && usize::from(square) * usize::from(square) < clbs {
             square *= 2;
         }
-        for (i, b) in bles.into_iter().enumerate() {
-            let (x, y) = hilbert(square, i / BELS_PER_CLB);
+        let near = (0..usize::from(square) * usize::from(square)).flat_map(|i| {
+            let (x, y) = hilbert(square, i);
             let clb = usize::from(y) * usize::from(side) + usize::from(x);
-            self.assign(b, clb * BELS_PER_CLB + i % BELS_PER_CLB);
+            (0..BELS_PER_CLB).map(move |slot| clb * BELS_PER_CLB + slot)
+        });
+        // Si las cadenas ocupan parte del cuadrado, los últimos BLE van a cualquier sitio libre.
+        let mut sites = near.chain(0..self.first_bram_site);
+        for b in bles {
+            // La comprobación de capacidad previa garantiza que queda sitio libre.
+            if let Some(site) = sites.find(|&s| self.block_at[s] == NONE) {
+                self.assign(b, site);
+            }
         }
         for b in fixed {
             let sites = match self.class(b) {
                 Class::Io => self.first_pad..self.site_pos.len(),
-                _ => self.first_bram_site..self.first_pad,
+                Class::Dsp => self.first_dsp_site..self.first_pad,
+                _ => self.first_bram_site..self.first_dsp_site,
             };
             let (mut sum, mut n) = ([0i32; 2], 0i32);
             for &net in self.nets_of.get(b) {
@@ -423,18 +507,25 @@ impl<'a> Placer<'a> {
                 let at = self.site_pos[*s];
                 (i32::from(at[0]) - target[0]).abs() + (i32::from(at[1]) - target[1]).abs()
             };
-            // La comprobación de capacidad previa garantiza que queda sitio libre.
             if let Some(site) = sites.filter(|&s| self.block_at[s] == NONE).min_by_key(distance) {
                 self.assign(b, site);
             }
         }
     }
 
+    /// Sitio del bit `k` de una cadena que empieza en el slot `first` de la columna `col`.
+    fn chain_site(&self, col: usize, first: usize, k: usize) -> usize {
+        let slot = first + k;
+        (slot / BELS_PER_CLB * usize::from(self.device.clb_cols) + col) * BELS_PER_CLB + slot % BELS_PER_CLB
+    }
+
     fn class(&self, block: usize) -> Class {
         if block < self.first_bram {
             Class::Ble
-        } else if block < self.first_io {
+        } else if block < self.first_dsp {
             Class::Bram
+        } else if block < self.first_io {
+            Class::Dsp
         } else {
             Class::Io
         }
@@ -481,15 +572,15 @@ impl<'a> Placer<'a> {
     /// STA estimado con distancias Manhattan; recalcula las conexiones críticas y su peso.
     fn update_criticality(&mut self, crit: &mut Vec<f32>, step: u32) {
         let dm = &self.device.delays;
+        self.critical_stamp.clear();
         let delay: Vec<f64> = self
             .graph
             .arcs
             .iter()
             .zip(&self.arc_pins)
             .map(|(a, pins)| {
-                let paired = matches!((a.from, a.to), (Pin::Lut(_), Pin::Dff(_))) && pins.is_some_and(|(f, t)| f == t);
                 let hops = pins.map(|(f, t)| self.distance(f, t) as u32);
-                wire_delay(dm, hops, self.graph.fanout[a.net as usize], paired)
+                self.graph.arc_delay(a, dm, hops, pins.is_some_and(|(f, t)| f == t))
             })
             .collect();
         self.graph.criticality(&delay, crit);
@@ -515,6 +606,7 @@ impl<'a> Placer<'a> {
         for c in &mut count {
             sum += std::mem::replace(c, sum);
         }
+        self.critical_stamp.resize(self.critical.len(), 0);
         let mut data = vec![0u32; self.critical.len() * 2];
         let mut fill = count.clone();
         for (i, c) in (0u32..).zip(&self.critical) {
@@ -578,6 +670,92 @@ impl<'a> Placer<'a> {
         f64::from(delta)
     }
 
+    /// Como [`propose`](Self::propose), pero para una cadena de acarreo completa, que pasa a empezar en el slot
+    /// `first` de la columna `col`. Los BLE que ocupaban su destino pasan a los slots que deja libres. `None` si allí hay otra
+    /// cadena o si no se mueve.
+    fn propose_chain(&mut self, chain: usize, col: usize, first: usize) -> Option<f64> {
+        let len = self.chains[chain].len();
+        if self.site_of[self.chains[chain][0] as usize] as usize == self.chain_site(col, first, 0) {
+            return None;
+        }
+        self.moved.clear();
+        for k in 0..len {
+            let there = self.block_at[self.chain_site(col, first, k)];
+            if there != NONE {
+                match self.chain_of[there as usize] {
+                    NONE => self.moved.push((there, self.site_of[there as usize])),
+                    c if c as usize != chain => return None,
+                    _ => {}
+                }
+            }
+        }
+        let displaced = self.moved.len();
+        for k in 0..len {
+            let b = self.chains[chain][k];
+            self.moved.push((b, self.site_of[b as usize]));
+        }
+        for &(_, site) in &self.moved {
+            self.block_at[site as usize] = NONE;
+        }
+        for k in 0..len {
+            self.assign(self.chains[chain][k] as usize, self.chain_site(col, first, k));
+        }
+        let mut vacated = displaced;
+        for i in 0..displaced {
+            while self.block_at[self.moved[vacated].1 as usize] != NONE {
+                vacated += 1;
+            }
+            self.assign(self.moved[i].0 as usize, self.moved[vacated].1 as usize);
+        }
+
+        self.clock += 1;
+        self.new_boxes.clear();
+        self.new_dists.clear();
+        let mut delta = 0f32;
+        for i in 0..self.moved.len() {
+            let b = self.moved[i].0 as usize;
+            for &net in self.nets_of.get(b) {
+                let n = net as usize;
+                if self.stamp[n] != self.clock {
+                    self.stamp[n] = self.clock;
+                    let new = self.scan(n);
+                    delta += self.weight[n] * (new.half_perimeter() - self.bbox[n].half_perimeter()) as f32;
+                    self.new_boxes.push((net, new));
+                }
+            }
+            for &ci in self.critical_of.get(b) {
+                if self.critical_stamp[ci as usize] != self.clock {
+                    self.critical_stamp[ci as usize] = self.clock;
+                    let c = self.critical[ci as usize];
+                    let d = self.distance(c.from, c.to);
+                    delta += c.weight * (d - c.dist) as f32;
+                    self.new_dists.push((ci, d));
+                }
+            }
+        }
+        Some(f64::from(delta))
+    }
+
+    fn revert_chain(&mut self) {
+        for i in 0..self.moved.len() {
+            self.block_at[self.site_of[self.moved[i].0 as usize] as usize] = NONE;
+        }
+        for i in 0..self.moved.len() {
+            self.assign(self.moved[i].0 as usize, self.moved[i].1 as usize);
+        }
+    }
+
+    /// Columna y slot inicial candidatos para una cadena, a distancia máxima `range` de los actuales. No cambia
+    /// de posición dentro del CLB.
+    fn chain_candidate(&self, rng: &mut Rng, chain: usize, range: usize) -> (usize, usize) {
+        let cols = usize::from(self.device.clb_cols);
+        let site = self.site_of[self.chains[chain][0] as usize] as usize;
+        let (clb, slot) = (site / BELS_PER_CLB, site % BELS_PER_CLB);
+        let height = (slot + self.chains[chain].len()).div_ceil(BELS_PER_CLB);
+        let rows = usize::from(self.device.clb_rows) - height + 1;
+        (rng.near(clb % cols, range, cols), rng.near(clb / cols, range, rows) * BELS_PER_CLB + slot)
+    }
+
     fn commit(&mut self) {
         for &(n, b) in &self.new_boxes {
             self.bbox[n as usize] = b;
@@ -604,14 +782,11 @@ impl<'a> Placer<'a> {
             Class::Ble => {
                 let (cols, rows) = (usize::from(self.device.clb_cols), usize::from(self.device.clb_rows));
                 let clb = site / BELS_PER_CLB;
-                let mut near = |at: usize, len: usize| {
-                    let (lo, hi) = (at.saturating_sub(range), (at + range).min(len - 1));
-                    lo + rng.below(hi - lo + 1)
-                };
-                let (col, row) = (near(clb % cols, cols), near(clb / cols, rows));
+                let (col, row) = (rng.near(clb % cols, range, cols), rng.near(clb / cols, range, rows));
                 (row * cols + col) * BELS_PER_CLB + rng.below(BELS_PER_CLB)
             }
-            Class::Bram => self.first_bram_site + rng.below(self.first_pad - self.first_bram_site),
+            Class::Bram => self.first_bram_site + rng.below(self.first_dsp_site - self.first_bram_site),
+            Class::Dsp => self.first_dsp_site + rng.below(self.first_pad - self.first_dsp_site),
             Class::Io => {
                 let pads = self.site_pos.len() - self.first_pad;
                 let reach = (range * 4).min(pads / 2).max(1);
@@ -619,12 +794,40 @@ impl<'a> Placer<'a> {
                 self.first_pad + (site - self.first_pad + step) % pads
             }
         };
-        (self.site_pos[new] != self.site_pos[site]).then_some(new)
+        let other = self.block_at[new];
+        let chained = other != NONE && self.chain_of[other as usize] != NONE;
+        (self.site_pos[new] != self.site_pos[site] && !chained).then_some(new)
+    }
+
+    /// Propone mover el elemento `e` de la lista de móviles (un bloque o, a partir del último, una cadena).
+    fn try_move(&mut self, rng: &mut Rng, e: usize, range: usize) -> Option<f64> {
+        match e.checked_sub(self.site_of.len()) {
+            Some(chain) => {
+                let (col, first) = self.chain_candidate(rng, chain, range);
+                self.propose_chain(chain, col, first)
+            }
+            None => {
+                let site = self.candidate(rng, e, range)?;
+                self.moved.clear();
+                self.moved.push((e as u32, self.site_of[e]));
+                Some(self.propose(e, site))
+            }
+        }
+    }
+    /// Deshace el último movimiento propuesto.
+    fn undo(&mut self, e: usize) {
+        if e < self.site_of.len() {
+            self.revert(e, self.moved[0].1 as usize);
+        } else {
+            self.revert_chain();
+        }
     }
 
     fn anneal(&mut self, crit: &mut Vec<f32>) {
-        let movable: Vec<u32> =
-            (0..self.site_of.len()).filter(|&b| !self.nets_of.get(b).is_empty()).map(|b| b as u32).collect();
+        let blocks = self.site_of.len();
+        let single = (0..blocks).filter(|&b| !self.nets_of.get(b).is_empty() && self.chain_of[b] == NONE);
+        let chains = (0..self.chains.len()).flat_map(|c| [blocks + c; CHAIN_ATTEMPTS]);
+        let movable: Vec<u32> = single.chain(chains).map(|b| b as u32).collect();
         if movable.is_empty() {
             return;
         }
@@ -635,12 +838,11 @@ impl<'a> Placer<'a> {
         // Temperatura inicial: fracción de la variación media de movimientos aleatorios (sin aplicarlos).
         let (mut sum, mut n) = (0.0, 0u32);
         for _ in 0..500 {
-            let b = movable[rng.below(movable.len())] as usize;
-            let old = self.site_of[b] as usize;
-            if let Some(site) = self.candidate(&mut rng, b, range as usize) {
-                sum += self.propose(b, site).abs();
+            let e = movable[rng.below(movable.len())] as usize;
+            if let Some(delta) = self.try_move(&mut rng, e, range as usize) {
+                sum += delta.abs();
                 n += 1;
-                self.revert(b, old);
+                self.undo(e);
             }
         }
         let start = (0.25 * sum / f64::from(n.max(1))).max(2.0 * FINAL_TEMPERATURE);
@@ -652,15 +854,13 @@ impl<'a> Placer<'a> {
             self.update_criticality(crit, t);
             let mut accepted = 0usize;
             for _ in 0..steps {
-                let b = movable[rng.below(movable.len())] as usize;
-                let Some(site) = self.candidate(&mut rng, b, range as usize) else { continue };
-                let old = self.site_of[b] as usize;
-                let delta = self.propose(b, site);
+                let e = movable[rng.below(movable.len())] as usize;
+                let Some(delta) = self.try_move(&mut rng, e, range as usize) else { continue };
                 if delta <= 0.0 || rng.unit() < exp_neg(delta / temperature) {
                     self.commit();
                     accepted += 1;
                 } else {
-                    self.revert(b, old);
+                    self.undo(e);
                 }
             }
             let rate = accepted as f64 / steps as f64;
@@ -675,11 +875,18 @@ impl<'a> Placer<'a> {
             let [x, y] = self.site_pos[site];
             BelLoc { x: x as u16, y: y as u16, slot: (site % BELS_PER_CLB) as u8 }
         };
-        let brams = (self.first_bram..self.first_io)
+        let brams = (self.first_bram..self.first_dsp)
             .map(|b| {
                 let site = self.site_of[b] as usize;
                 let [x, y] = self.site_pos[site];
                 BramLoc { site: site - self.first_bram_site, x: x as u16, y: y as u16 }
+            })
+            .collect();
+        let dsps = (self.first_dsp..self.first_io)
+            .map(|b| {
+                let site = self.site_of[b] as usize;
+                let [x, y] = self.site_pos[site];
+                DspLoc { site: site - self.first_dsp_site, x: x as u16, y: y as u16 }
             })
             .collect();
         let bits = netlist
@@ -698,6 +905,7 @@ impl<'a> Placer<'a> {
             luts: packed.lut_ble.iter().map(bel).collect(),
             dffs: packed.dff_ble.iter().map(bel).collect(),
             brams,
+            dsps,
             ios,
             hpwl_initial,
             hpwl_final: self.hpwl(),

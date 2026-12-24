@@ -82,6 +82,7 @@ impl Sim {
                             changed |= std::mem::replace(&mut self.v[n as usize], w >> b & 1 == 1) != (w >> b & 1 == 1);
                         }
                     }
+                    _ => unreachable!("sin opciones no se usan recursos dedicados"),
                 }
             }
             if !changed {

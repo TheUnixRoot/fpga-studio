@@ -46,11 +46,10 @@ impl Graph<'_> {
     fn wire(&self, n: u32) -> Option<usize> {
         self.wire_of.get(&n).copied()
     }
-    fn children(&self, n: u32) -> [Option<Lit>; 2] {
+    fn children(&self, n: u32) -> [Option<Lit>; 3] {
         match self.net.node(n) {
-            Node::And(a, b) => [Some(a), Some(b)],
-            Node::Wire(_) => [self.wire(n).and_then(|w| self.wires[w].driver), None],
-            _ => [None, None],
+            Node::Wire(_) => [self.wire(n).and_then(|w| self.wires[w].driver), None, None],
+            _ => self.net.operands(n),
         }
     }
     /// Componente fuertemente conexa de cada nodo que está en algún ciclo; 0 para el resto (Tarjan iterativo).
@@ -125,15 +124,18 @@ impl Graph<'_> {
                         let t = slot.get(&l.node()).copied().flatten().map_or([0; WORDS], |i| tables[i]);
                         t.map(|x| if l.inverted() { !x } else { x })
                     };
-                    let [a, b] = self.children(n);
-                    let (a, b) = (get(a), get(b));
-                    std::array::from_fn(|i| a[i] & b[i])
+                    let [a, b, c] = self.children(n).map(get);
+                    match self.net.node(n) {
+                        Node::Carry { .. } => std::array::from_fn(|i| a[i] & c[i] | !a[i] & b[i]),
+                        Node::Sum { .. } => std::array::from_fn(|i| a[i] ^ b[i]),
+                        _ => std::array::from_fn(|i| a[i] & b[i]),
+                    }
                 }
                 None => {
                     // Las entradas del cono son los cables y fuentes ajenos al ciclo: las puertas internas
                     // de una celda se expanden para no perder la correlación entre ellas.
                     let boundary = match self.net.node(n) {
-                        Node::And(..) => false,
+                        Node::And(..) | Node::Carry { .. } | Node::Sum { .. } => false,
                         Node::Wire(_) => shallow || comp.get(n as usize) != comp.get(q as usize),
                         _ => true,
                     };

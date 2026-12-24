@@ -13,7 +13,7 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H7 · Revisión adversarial, verificación, README, DONE.flag
 
 ## Hitos v2.0 — Full Lab Edition
-- [ ] H8 · DSP, cadenas de acarreo, reloj objetivo/PLL, holgura setup/hold y CDC
+- [x] H8 · DSP, cadenas de acarreo, reloj objetivo/PLL, holgura setup/hold y CDC
 - [ ] H9 · Placa: pantalla VGA 64×64 y UART 8N1
 - [ ] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
 - [ ] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
@@ -64,11 +64,14 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 
 ## Decisiones técnicas v2
 19. **Compatibilidad**: las firmas de v1 (`flow::compile`, `synth::synthesize`, `sta::analyze`…) no cambian; las opciones
-    nuevas entran por funciones `*_with`. `synth::*` sin opciones sigue siendo «solo LUT4»; `flow::compile` usa los
-    valores por defecto de v2 (DSP y acarreo activados).
+    nuevas entran por funciones `*_with`. `synth::*` sin opciones sigue siendo «solo LUT4»; `flow::compile`
+    equivale a `compile_with(.., FlowOptions::LUT_ONLY)` y la API y la CLI usan `FlowOptions::default()` (DSP y acarreo).
 20. **Acarreo como nodo del AIG**: `Node::Carry{p,di,ci}` (= `p ? ci : di`) y `Node::Sum{p,ci}`. Los crea
     `LogicNet::full_adder` si `carry` está activado, así que suma, resta, comparación, división, producto en LUT e
     importador de Yosys lo aprovechan sin código propio. `resolve` deshace las cadenas cortas y `techmap` extrae
     `Netlist::carries`: cada bit ocupa la LUT4 que calcula su `p` (estilo CARRY4), en columna y hacia abajo.
 21. **DSP**: `LMul` en `LogicDesign`, igual que una memoria. `resolve` asigna los DSP del chip a los productos más caros y
-    convierte el resto en LUT4.
+    convierte el resto en LUT4. El uso de DSP va en `Utilization::dsp`, fuera de `resources`: nunca desborda.
+22. **Cadenas que no caben** en columna: se parten en tramos de 16, 8 y 4 y, si aun así no caben, se compila sin ellas.
+23. **CDC** (`sta/cdc.rs`): dominio = fuente del reloj tras buffers e inversores. Solo se acepta un DFF que captura
+    directamente un registro y alimenta únicamente a otro DFF de su dominio.

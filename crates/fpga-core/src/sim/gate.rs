@@ -4,7 +4,7 @@ use super::order::{DirtySet, Plan};
 use super::{memory_image, Clocked, SimError, Simulator, MAX_EVENT_ROUNDS, MAX_REPORTED, SETTLE_BUDGET};
 use crate::bits::Bits;
 use crate::design::limits::MAX_MEM_DEPTH;
-use crate::netlist::{CombCell, Driver, Lut4, NetId, Netlist, PortDir, NET0, NET1};
+use crate::netlist::{CombCell, Driver, Dsp, NetId, Netlist, PortDir, NET0, NET1};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,13 +12,19 @@ use std::sync::Arc;
 /// Nets admitidos (cota de memoria; el chip más grande usa unos pocos miles).
 const MAX_NETS: u32 = 1 << 22;
 const LUT: u32 = u32::MAX;
+/// Tablas de los multiplexores de acarreo con entradas `(p, di, ci)` y `(p, ci)`.
+const CARRY_OUT: u16 = 0xE4E4;
+const CARRY_SUM: u16 = 0x6666;
+
+/// Marca provisional de los productos mientras se cuentan las lecturas.
+const PRODUCT: u32 = 1 << 31;
 
 /// Celda combinacional en su posición de evaluación.
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     inputs: [NetId; 4],
     output: NetId,
-    /// Índice en `Compiled::async_reads`, o `LUT`.
+    /// `LUT`, índice en `Compiled::async_reads` o, a continuación de ellas, en `Compiled::products`.
     read: u32,
     truth_table: u16,
 }
@@ -38,6 +44,15 @@ struct WritePort {
     data: Vec<NetId>,
 }
 
+#[derive(Debug, Clone)]
+struct Product {
+    /// Índice en `Netlist::dsps`.
+    dsp: usize,
+    p: Vec<NetId>,
+    /// `NET0` si no tiene reset.
+    rst: NetId,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Ff {
     d: NetId,
@@ -52,6 +67,7 @@ struct ClockDomain {
     ffs: Vec<Ff>,
     reads: Vec<ReadPort>,
     writes: Vec<WritePort>,
+    products: Vec<Product>,
 }
 
 /// Todo lo inmutable tras la construcción; se comparte entre clones.
@@ -67,6 +83,8 @@ struct Compiled {
     /// Por cada net de reset: biestables `(q, rst_val)`.
     resets: Vec<(NetId, Vec<(NetId, bool)>)>,
     async_reads: Vec<ReadPort>,
+    /// DSP sin registro de salida.
+    products: Vec<Product>,
     /// Celdas de lectura asíncrona de cada bloque.
     readers: Vec<Vec<u32>>,
     is_input: Vec<bool>,
@@ -99,6 +117,10 @@ impl Nets {
     }
     fn get(&self, net: NetId) -> bool {
         self.value.get(net as usize).copied().unwrap_or(false)
+    }
+    /// Salida del DSP `d` con los factores actuales.
+    fn product(&self, d: &Dsp) -> u64 {
+        d.multiply(self.word(&d.a).into(), self.word(&d.b).into())
     }
     /// Entero formado por `nets`, LSB primero (como mucho 32 bits, garantizado por `compile`).
     fn word(&self, nets: &[NetId]) -> u32 {
@@ -217,6 +239,11 @@ impl GateSim {
                 .collect(),
         }
     }
+    /// Como [`activity`](Self::activity), para los DSP: ha cambiado algún bit de su producto.
+    pub fn dsp_activity(&self) -> Vec<bool> {
+        let hot = |n: &NetId| self.nets.changed[*n as usize] == self.nets.epoch;
+        self.c.netlist.dsps.iter().map(|d| d.p.iter().any(hot)).collect()
+    }
 
     fn power_on(&mut self) -> Result<(), SimError> {
         let c = self.c.clone();
@@ -267,6 +294,11 @@ impl GateSim {
                     let [a, b, e, d] = cell.inputs.map(|n| nets.value[n as usize] as u32);
                     let idx = a | b << 1 | e << 2 | d << 3;
                     nets.set(c, dirty, cell.output, cell.truth_table >> idx & 1 == 1);
+                } else if let Some(m) = (cell.read as usize).checked_sub(c.async_reads.len()).map(|i| &c.products[i]) {
+                    let word = nets.product(&c.netlist.dsps[m.dsp]);
+                    for (i, &n) in m.p.iter().enumerate() {
+                        nets.set(c, dirty, n, word >> i & 1 == 1);
+                    }
                 } else {
                     let r = &c.async_reads[cell.read as usize];
                     let word = mem[r.bram].get(nets.word(&r.addr) as usize).copied().unwrap_or(0);
@@ -279,7 +311,10 @@ impl GateSim {
             .map_err(|cells| {
                 let name = |p: usize| match c.cells[p].read {
                     LUT => c.net_name(c.cells[p].output),
-                    r => c.netlist.brams[c.async_reads[r as usize].bram].name.clone(),
+                    r => match c.async_reads.get(r as usize) {
+                        Some(r) => c.netlist.brams[r.bram].name.clone(),
+                        None => c.netlist.dsps[c.products[r as usize - c.async_reads.len()].dsp].name.clone(),
+                    },
                 };
                 SimError::Unstable { signals: cells.into_iter().map(name).collect() }
             })
@@ -304,6 +339,11 @@ impl GateSim {
             for r in &domain.reads {
                 let word = self.mem[r.bram].get(self.nets.word(&r.addr) as usize).copied().unwrap_or(0);
                 let bits = r.data.iter().enumerate().map(|(i, &n)| (n, word >> i & 1 == 1));
+                self.updates.extend(bits.filter(|&(n, b)| v[n as usize] != b));
+            }
+            for m in domain.products.iter().filter(|m| !v[m.rst as usize]) {
+                let word = self.nets.product(&c.netlist.dsps[m.dsp]);
+                let bits = m.p.iter().enumerate().map(|(i, &n)| (n, word >> i & 1 == 1));
                 self.updates.extend(bits.filter(|&(n, b)| v[n as usize] != b));
             }
             for w in domain.writes.iter().filter(|w| v[w.en as usize]) {
@@ -484,6 +524,7 @@ fn compile(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<Comp
     let mut driver_cell = vec![None; n];
     let mut raw = Vec::with_capacity(topo.len());
     let mut async_reads = Vec::new();
+    let mut products = Vec::new();
     for (i, cell) in topo.iter().enumerate() {
         match *cell {
             CombCell::Lut(l) => {
@@ -497,10 +538,35 @@ fn compile(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<Comp
                 raw.push(Cell { inputs: [NET0; 4], output: NET0, read: async_reads.len() as u32, truth_table: 0 });
                 async_reads.push(ReadPort { bram, addr: r.addr.clone(), data: r.data.clone() });
             }
+            CombCell::Dsp(dsp) => {
+                nl.dsps[dsp].p.iter().for_each(|&d| driver_cell[d as usize] = Some(i));
+                raw.push(Cell {
+                    inputs: [NET0; 4],
+                    output: NET0,
+                    read: PRODUCT | products.len() as u32,
+                    truth_table: 0,
+                });
+                products.push(Product { dsp, p: nl.dsps[dsp].p.clone(), rst: NET0 });
+            }
+            CombCell::CarrySum { .. } | CombCell::CarryOut { .. } => {
+                let truth_table = if matches!(cell, CombCell::CarrySum { .. }) { CARRY_SUM } else { CARRY_OUT };
+                let mut inputs = [NET0; 4];
+                inputs.iter_mut().zip(nl.comb_inputs(*cell)).for_each(|(i, n)| *i = n);
+                let output = nl.comb_outputs(*cell).first().copied().unwrap_or(NET0);
+                driver_cell[output as usize] = Some(i);
+                raw.push(Cell { inputs, output, read: LUT, truth_table });
+            }
         }
     }
+    for c in raw.iter_mut().filter(|c| c.read != LUT && c.read & PRODUCT != 0) {
+        c.read = (c.read & !PRODUCT) + async_reads.len() as u32;
+    }
     let inputs_of = |c: &Cell| -> Vec<NetId> {
-        let mut v = if c.read == LUT { c.inputs.to_vec() } else { async_reads[c.read as usize].addr.clone() };
+        let mut v = match async_reads.get(c.read as usize) {
+            _ if c.read == LUT => c.inputs.to_vec(),
+            Some(r) => r.addr.clone(),
+            None => nl.comb_inputs(CombCell::Dsp(products[c.read as usize - async_reads.len()].dsp)),
+        };
         v.sort_unstable();
         v.dedup();
         v
@@ -538,6 +604,13 @@ fn compile(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<Comp
         clocks.get(d.clk).ffs.push(Ff { d: d.d, q: d.q, rst: d.rst.unwrap_or(NET0) });
         if let Some(r) = d.rst {
             resets.get(r).push((d.q, d.rst_val));
+        }
+    }
+    for (dsp, m) in nl.dsps.iter().enumerate() {
+        let Some(clk) = m.clk else { continue };
+        clocks.get(clk).products.push(Product { dsp, p: m.p.clone(), rst: m.rst.unwrap_or(NET0) });
+        if let Some(r) = m.rst {
+            resets.get(r).extend(m.p.iter().map(|&n| (n, false)));
         }
     }
     for (bram, b) in nl.brams.iter().enumerate() {
@@ -580,6 +653,7 @@ fn compile(netlist: Arc<Netlist>, clock_ports: Option<&[String]>) -> Result<Comp
         clocks: clocks.items,
         resets: resets.items,
         async_reads,
+        products,
         readers,
         is_input: drivers.iter().map(|d| matches!(d, Some(Driver::Input { .. }))).collect(),
         outputs: by_dir(PortDir::Output),
@@ -628,7 +702,7 @@ fn clock_ports_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<String> {
                         found.insert(port);
                     }
                     Some(Driver::Lut(l)) if !nl.luts[l].latch => {
-                        if let Some(src) = single_input(&nl.luts[l]) {
+                        if let Some(src) = nl.luts[l].single_input() {
                             net = src;
                         }
                     }
@@ -641,31 +715,9 @@ fn clock_ports_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<String> {
     let ffs = nl.dffs.iter().map(|d| d.clk);
     let reads = nl.brams.iter().flat_map(|b| b.read_ports.iter().filter_map(|r| r.clk));
     let writes = nl.brams.iter().filter_map(|b| b.write_port.as_ref()).map(|w| w.clk);
-    let clocks = trace(ffs.chain(reads).chain(writes).collect());
-    let resets = trace(nl.dffs.iter().filter_map(|d| d.rst).collect());
+    let products = nl.dsps.iter().filter_map(|d| d.clk);
+    let clocks = trace(ffs.chain(reads).chain(writes).chain(products).collect());
+    let resets = trace(nl.dffs.iter().filter_map(|d| d.rst).chain(nl.dsps.iter().filter_map(|d| d.rst)).collect());
     let is_clock = |i: &usize| clocks.contains(i) && !resets.contains(i);
     (0..nl.ports.len()).filter(is_clock).map(|i| nl.ports[i].name.clone()).collect()
-}
-
-/// La única entrada de la que depende la LUT, si es un buffer o un inversor.
-fn single_input(l: &Lut4) -> Option<NetId> {
-    let mut only = None;
-    for net in l.used_inputs() {
-        let eval = |v: bool, rest: usize| {
-            let bit = |k: usize| match l.inputs[k] {
-                x if x == net => v as usize,
-                NET1 => 1,
-                NET0 => 0,
-                x => rest >> l.inputs.iter().position(|&y| y == x).unwrap_or(k) & 1,
-            };
-            l.eval((0..4).map(|k| bit(k) << k).sum())
-        };
-        if (0..16).any(|rest| eval(false, rest) != eval(true, rest)) {
-            if only.is_some_and(|o| o != net) {
-                return None;
-            }
-            only = Some(net);
-        }
-    }
-    only
 }

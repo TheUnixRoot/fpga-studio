@@ -618,7 +618,7 @@ mod tests {
                 Cube { arm, value: random() & mask, mask }
             })
             .collect();
-        let mut g = Gates::new();
+        let mut g = Gates::with_net(crate::logic::LogicNet::new());
         let before = g.work();
         assert!(build_tree(&mut g, &subject, &cubes, 500).is_none());
         assert!(g.work() - before > 10 * cubes.len(), "{}", g.work() - before);

@@ -52,6 +52,18 @@ pub(super) struct EqConst {
     pub values: Vec<u64>,
 }
 
+/// Posición de un operando en el cono de [`Gates::is_unsat`] y máscara que lo invierte.
+type Place = (usize, u64);
+
+#[derive(Clone, Copy)]
+enum Gate {
+    Leaf,
+    And(Place, Place),
+    Xor(Place, Place),
+    /// `s ? t : e`
+    Mux(Place, Place, Place),
+}
+
 pub(super) struct Gates {
     pub net: LogicNet,
     work: usize,
@@ -77,16 +89,19 @@ pub(super) fn const_u64(v: &[Lit]) -> Option<u64> {
     v.iter().enumerate().try_fold(0u64, |acc, (i, l)| l.const_value().map(|b| acc | (b as u64) << i))
 }
 
+fn within_limits(net: &LogicNet, work: usize) -> Result<(), Stop> {
+    // Los productos para DSP cuentan como si ya fueran puertas: los que no quepan en el chip lo serán.
+    if work > MAX_WORK || net.len() + net.deferred_nodes() > limits::MAX_LOGIC_NODES {
+        Err(Stop::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
 impl Gates {
-    pub fn new() -> Self {
-        Gates {
-            net: LogicNet::new(),
-            work: 0,
-            ops: Vec::new(),
-            op_of: HashMap::new(),
-            cmps: HashMap::new(),
-            eqs: HashMap::new(),
-        }
+    /// `net` es una red vacía ya configurada.
+    pub fn with_net(net: LogicNet) -> Self {
+        Gates { net, work: 0, ops: Vec::new(), op_of: HashMap::new(), cmps: HashMap::new(), eqs: HashMap::new() }
     }
     pub fn work(&self) -> usize {
         self.work
@@ -96,11 +111,7 @@ impl Gates {
     }
     /// Comprueba los límites de tamaño y de trabajo.
     pub fn check(&self) -> Result<(), Stop> {
-        if self.work > MAX_WORK || self.net.len() > limits::MAX_LOGIC_NODES {
-            Err(Stop::TooLarge)
-        } else {
-            Ok(())
-        }
+        within_limits(&self.net, self.work)
     }
 
     pub fn and(&mut self, a: Lit, b: Lit) -> Lit {
@@ -205,10 +216,7 @@ impl Gates {
             let flip = signed && i + 1 == a.len();
             let (x, y) = (x.xor_inv(flip), y.xor_inv(flip));
             // Misma estructura que `full_adder`, para que la cadena se comparta con la resta.
-            let p = self.net.xor(x, y);
-            let g = self.net.and(x, y);
-            let t = self.net.and(p, c);
-            c = self.net.or(g, t);
+            c = self.net.carry_out(x, y, c);
         }
         let lt = !c;
         if !lt.is_const() && a.len() > 1 {
@@ -274,26 +282,18 @@ impl Gates {
 
     // ---- Producto ----
 
-    /// Producto truncado al ancho de los operandos (matriz de sumas desplazadas).
+    /// Producto truncado al ancho de los operandos: en un DSP si el chip tiene y le va, o con puertas.
     pub fn mul(&mut self, a: &[Lit], b: &[Lit]) -> Result<Vec<Lit>, Stop> {
-        let w = a.len();
-        // Los bits altos iguales (extensión de cero o de signo) forman una única fila de peso -2^s.
-        let tail = |m: &[Lit]| match m.last() {
-            Some(&t) => m.iter().rposition(|&l| l != t).map_or(0, |p| p + 1),
-            None => 0,
-        };
-        let rows = |m: &[Lit]| m.iter().take(tail(m) + 1).filter(|&&l| l != Lit::FALSE).count();
-        let (x, m) = if rows(a) < rows(b) { (b, a) } else { (a, b) };
-        let s = tail(m);
-        let mut acc = vec![Lit::FALSE; w];
-        for (i, &bit) in m.iter().enumerate().take(s + 1).filter(|(_, &l)| l != Lit::FALSE) {
-            let negative = i == s;
-            let row: Vec<Lit> = x[..w - i].iter().map(|&l| self.and(l, bit).xor_inv(negative)).collect();
-            let (sum, _) = self.ripple(&acc[i..], &row, Lit::constant(negative));
-            acc[i..].copy_from_slice(&sum);
+        if let Some(p) = self.net.dsp_multiply(a, b) {
+            self.work += 10 * p.len();
             self.check()?;
+            return Ok(p);
         }
-        Ok(acc)
+        let (net, spent) = (&mut self.net, &mut self.work);
+        net.array_multiply(a, b, |net, work| {
+            *spent += work;
+            within_limits(net, *spent)
+        })
     }
 
     /// `(cociente, resto)` con un divisor de restauración: una resta y un multiplexor por bit.
@@ -458,8 +458,8 @@ impl Gates {
         while head < cone.len() {
             let n = cone[head];
             head += 1;
-            if let Node::And(a, b) = self.net.node(n) {
-                for k in [a.node(), b.node()] {
+            if matches!(self.net.node(n), Node::And(..) | Node::Carry { .. } | Node::Sum { .. }) {
+                for k in self.net.operands(n).into_iter().flatten().map(Lit::node) {
                     index.entry(k).or_insert_with(|| {
                         cone.push(k);
                         cone.len() - 1
@@ -473,13 +473,18 @@ impl Gates {
                 return false;
             }
         }
-        // Los hijos de un nodo AND siempre tienen índice menor: basta con ordenar.
+        // Los hijos de una puerta siempre tienen índice menor: basta con ordenar.
         cone.sort_unstable();
         index.extend(cone.iter().enumerate().map(|(i, &n)| (n, i)));
         let place = |l: Lit| (index[&l.node()], if l.inverted() { u64::MAX } else { 0 });
         let gates: Vec<_> = cone
             .iter()
-            .map(|&n| if let Node::And(a, b) = self.net.node(n) { Some((place(a), place(b))) } else { None })
+            .map(|&n| match self.net.node(n) {
+                Node::And(a, b) => Gate::And(place(a), place(b)),
+                Node::Carry { p, di, ci } => Gate::Mux(place(p), place(ci), place(di)),
+                Node::Sum { p, ci } => Gate::Xor(place(p), place(ci)),
+                _ => Gate::Leaf,
+            })
             .collect();
         let (root, root_inv) = place(l);
         const VARS: [u64; 6] = [
@@ -496,9 +501,12 @@ impl Gates {
         for r in 0..rounds {
             let mut var = 0;
             for (i, g) in gates.iter().enumerate() {
+                let get = |(k, inv): Place| val[k] ^ inv;
                 val[i] = match *g {
-                    Some(((a, ia), (b, ib))) => (val[a] ^ ia) & (val[b] ^ ib),
-                    None => {
+                    Gate::And(a, b) => get(a) & get(b),
+                    Gate::Xor(a, b) => get(a) ^ get(b),
+                    Gate::Mux(s, t, e) => get(s) & get(t) | !get(s) & get(e),
+                    Gate::Leaf => {
                         var += 1;
                         VARS.get(var - 1).copied().unwrap_or_else(|| 0u64.wrapping_sub((r >> (var - 7) & 1) as u64))
                     }

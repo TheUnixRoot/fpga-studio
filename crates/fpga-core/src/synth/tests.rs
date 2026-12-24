@@ -356,6 +356,7 @@ impl<'a> NetSim<'a> {
                         let v = self.mem[bram].get(self.word(&r.addr)).copied().unwrap_or(0);
                         r.data.iter().enumerate().for_each(|(i, &n)| self.net[n as usize] = v >> i & 1 == 1);
                     }
+                    _ => unreachable!("sin opciones no se usan recursos dedicados"),
                 }
             }
             if self.net == before {

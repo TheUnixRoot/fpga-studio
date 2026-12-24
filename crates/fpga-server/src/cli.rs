@@ -5,7 +5,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fpga_core::device::{self, Device};
 use fpga_core::error::Diagnostic;
-use fpga_core::flow::{self, CompileRequest, Compiled, SourceKind};
+use fpga_core::flow::{self, CompileRequest, Compiled, FlowOptions, SourceKind};
 use fpga_core::softcore_asm::{self, Isa};
 use fpga_core::workbench::Workbench;
 use serde_json::json;
@@ -305,7 +305,8 @@ fn compile(a: &DesignArgs) -> Result<Compiled, Failure> {
     let pcf = a.pcf.as_deref().map(read).transpose()?.unwrap_or_default();
     let is_json = a.file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
     let kind = if is_json { SourceKind::Yosys } else { SourceKind::detect(&source) };
-    flow::compile(CompileRequest { source: &source, kind, pcf: &pcf, device: a.device, top: a.top.as_deref() })
+    let req = CompileRequest { source: &source, kind, pcf: &pcf, device: a.device, top: a.top.as_deref() };
+    flow::compile_with(req, FlowOptions::default())
         .map_err(|e| Failure { message: "la síntesis ha fallado".into(), diagnostics: e.diagnostics })
 }
 

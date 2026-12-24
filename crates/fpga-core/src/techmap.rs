@@ -4,10 +4,11 @@
 //! 2. Dos pasadas de **flujo de área** y dos de **área local exacta** respetando el tiempo requerido.
 //! 3. Emisión de celdas absorbiendo inversores en las tablas de verdad.
 //!
-//! Las memorias lógicas se reparten en bloques físicos de 8 Kbit con 2 lecturas + 1 escritura.
+//! Los nodos `Carry` y `Sum` son opacos para los cortes: sus cadenas se emiten como [`CarryChain`], con la LUT de
+//! cada `p` en el mismo slot. Las memorias lógicas se reparten en bloques físicos de 8 Kbit con 2 lecturas + 1 escritura.
 
 use crate::error::{Diagnostic, Loc, Stage};
-use crate::logic::{Lit, LogicDesign, Node};
+use crate::logic::{CarrySlot, Chain, Lit, LogicDesign, Node};
 use crate::netlist::*;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -15,6 +16,13 @@ use std::fmt::Write;
 const MAX_CUTS: usize = 8;
 /// Retardo de una lectura asíncrona de BRAM en unidades de nivel LUT.
 const BRAM_LEVELS: f32 = 2.5;
+/// Factores → producto de un DSP sin registro de salida.
+const DSP_LEVELS: f32 = 3.5;
+/// Cadena de acarreo: entrada desde la LUT propia o desde el tejido general, salto y salida a la suma.
+const CARRY_ENTRY_LEVELS: f32 = 0.15;
+const CARRY_FABRIC_LEVELS: f32 = 0.5;
+const CARRY_HOP_LEVELS: f32 = 0.07;
+const CARRY_SUM_LEVELS: f32 = 0.55;
 /// Cota de nodos AND: muy por encima de lo que cabe en el chip más grande.
 pub const MAX_AIG_NODES: usize = 100_000;
 /// Señales (y bits en total) que se ofrecen al analizador lógico. Con miles de señales generadas en bucle
@@ -156,6 +164,9 @@ struct Mapper<'a> {
     required: Vec<f32>,
     /// Para cada dato de lectura asíncrona: (memoria, puerto).
     mem_src: HashMap<u32, (usize, usize)>,
+    /// DSP sin registro de salida al que pertenece cada bit de producto.
+    mul_src: HashMap<u32, usize>,
+    chains: Vec<Chain>,
     roots: Vec<Lit>,
     /// Trabajo que queda para el área exacta (nodos visitados al referenciar cortes).
     fuel: u64,
@@ -181,6 +192,9 @@ impl<'a> Mapper<'a> {
         }
         let mut roots = Vec::new();
         d.for_each_root(|l| roots.push(l));
+        // Las sumas sueltas no llegan aquí: `LogicDesign::resolve` las devuelve a puertas.
+        let chains = d.net.chains().0;
+        chains.iter().for_each(|c| for_each_chain_pin(c, |l| roots.push(l)));
         let mut fan = vec![0u32; n];
         for i in 0..n {
             if let Node::And(a, b) = d.net.node(i as u32) {
@@ -201,12 +215,42 @@ impl<'a> Mapper<'a> {
             est_refs: fan.iter().map(|&f| f.max(1) as f32).collect(),
             required: vec![f32::INFINITY; n],
             mem_src,
+            mul_src: d.net.product_sources(),
+            chains,
             roots,
             fuel: EXACT_FUEL,
         }
     }
     fn is_and(&self, n: u32) -> bool {
         matches!(self.d.net.node(n), Node::And(..))
+    }
+    /// Entradas de un nodo opaco y niveles que añade cada una. La `p` de un acarreo siempre pasa por una LUT.
+    fn opaque_inputs(&self, i: u32, mut f: impl FnMut(Lit, f32)) {
+        let in_chain = |ci: Lit| matches!(self.d.net.node(ci.node()), Node::Carry { .. });
+        let entry = |ci: Lit| if in_chain(ci) { 0.0 } else { CARRY_FABRIC_LEVELS };
+        let lut = |p: Lit| {
+            let aliased = !self.is_and(p.node()) || self.best[p.node() as usize].is_alias();
+            CARRY_ENTRY_LEVELS + if aliased { 1.0 } else { 0.0 }
+        };
+        match self.d.net.node(i) {
+            Node::Carry { p, di, ci } => {
+                f(p, lut(p) + CARRY_HOP_LEVELS);
+                f(di, CARRY_FABRIC_LEVELS + CARRY_HOP_LEVELS);
+                f(ci, entry(ci) + CARRY_HOP_LEVELS);
+            }
+            Node::Sum { p, ci } => {
+                f(p, lut(p) + CARRY_SUM_LEVELS);
+                f(ci, entry(ci) + CARRY_SUM_LEVELS);
+            }
+            _ => {
+                if let Some(&(m, p)) = self.mem_src.get(&i) {
+                    self.d.mems[m].reads[p].addr.iter().for_each(|&l| f(l, BRAM_LEVELS));
+                } else if let Some(&m) = self.mul_src.get(&i) {
+                    let m = &self.d.net.muls[m];
+                    m.a.bits.iter().chain(&m.b.bits).for_each(|&l| f(l, DSP_LEVELS));
+                }
+            }
+        }
     }
     fn eval_cost(&self, c: &mut Cut, node: u32) {
         let mut arr = 0f32;
@@ -254,11 +298,9 @@ impl<'a> Mapper<'a> {
                 Node::And(a, b) => (a, b),
                 _ => {
                     let mut c = Cut::trivial(i);
-                    if let Some(&(m, p)) = self.mem_src.get(&i) {
-                        let addr = &self.d.mems[m].reads[p].addr;
-                        c.arrival = addr.iter().map(|l| self.best[l.node() as usize].arrival).fold(0f32, f32::max)
-                            + BRAM_LEVELS;
-                    }
+                    let mut arrival = 0f32;
+                    self.opaque_inputs(i, |l, d| arrival = arrival.max(self.best[l.node() as usize].arrival + d));
+                    c.arrival = arrival;
                     self.best[i as usize] = c;
                     self.cuts[i as usize] = vec![c];
                     continue;
@@ -347,15 +389,15 @@ impl<'a> Mapper<'a> {
         }
         for i in (1..self.n as u32).rev() {
             let req = self.required[i as usize];
-            if let Some(&(m, p)) = self.mem_src.get(&i) {
-                if self.refs[i as usize] > 0 {
-                    for l in &self.d.mems[m].reads[p].addr {
-                        let r = &mut self.required[l.node() as usize];
-                        *r = r.min(req - BRAM_LEVELS);
-                    }
-                }
+            if self.refs[i as usize] == 0 {
+                continue;
             }
-            if self.refs[i as usize] == 0 || !self.is_and(i) {
+            if !self.is_and(i) {
+                let mut need = Vec::new();
+                self.opaque_inputs(i, |l, d| need.push((l.node() as usize, req - d)));
+                for (n, t) in need {
+                    self.required[n] = self.required[n].min(t);
+                }
                 continue;
             }
             let c = self.best[i as usize];
@@ -382,6 +424,15 @@ impl<'a> Mapper<'a> {
             l = if c.n == 0 { Lit::constant(v) } else { Lit::new(c.leaves[0], v) }.xor_inv(l.inverted());
         }
         l
+    }
+}
+
+/// Recorre los literales que consume una cadena de acarreo.
+fn for_each_chain_pin(c: &Chain, mut f: impl FnMut(Lit)) {
+    f(c.ci);
+    for s in &c.slots {
+        f(s.p);
+        f(s.di);
     }
 }
 
@@ -465,23 +516,6 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-
-        // Nodos necesarios y polaridades exigidas por los sumideros que no son LUT.
-        let n = self.m.n;
-        let mut need = vec![[false; 2]; n];
-        let mut used = vec![false; n];
-        d.for_each_root(|l| {
-            let c = self.m.canonical(l);
-            need[c.node() as usize][c.inverted() as usize] = true;
-            used[c.node() as usize] = true;
-        });
-        for i in (1..n as u32).rev() {
-            if used[i as usize] && self.m.is_and(i) {
-                for &l in self.m.best[i as usize].leaves() {
-                    used[self.m.canonical(Lit::new(l, false)).node() as usize] = true;
-                }
-            }
-        }
         let mut names: HashMap<Lit, String> = HashMap::new();
         for (name, bits) in &d.probes {
             for (i, &b) in bits.iter().enumerate() {
@@ -491,6 +525,49 @@ impl<'a> Emitter<'a> {
                 // Prefiere el nombre con menos jerarquía.
                 if nm.matches('.').count() < slot.matches('.').count() {
                     *slot = nm;
+                }
+            }
+        }
+        let name_of =
+            |node: u32, id: u32| names.get(&Lit::new(node, false)).cloned().unwrap_or_else(|| format!("n{id}"));
+        for (i, m) in d.net.muls.iter().enumerate() {
+            for (b, &l) in m.p.iter().enumerate() {
+                let name = names.get(&l).cloned().unwrap_or_else(|| format!("dsp{i}.p[{b}]"));
+                self.source(l, name);
+            }
+        }
+        for n in self.m.chains.iter().flat_map(|c| &c.slots).flat_map(|s| s.sum.into_iter().chain(s.co)) {
+            let name = name_of(n, self.out.num_nets);
+            self.source(Lit::new(n, false), name);
+        }
+
+        // Nodos necesarios y polaridades exigidas por los sumideros que no son LUT.
+        let n = self.m.n;
+        let mut need = vec![[false; 2]; n];
+        let mut used = vec![false; n];
+        let mut want = |l: Lit| {
+            let c = self.m.canonical(l);
+            need[c.node() as usize][c.inverted() as usize] = true;
+            used[c.node() as usize] = true;
+        };
+        d.for_each_root(&mut want);
+        self.m.chains.iter().for_each(|c| for_each_chain_pin(c, &mut want));
+        // Con acarreo de entrada 1 la suma del primer bit es `!p`: la da la XOR del slot en vez de otra LUT.
+        let mut first_sum = vec![None; self.m.chains.len()];
+        for (i, c) in self.m.chains.iter().enumerate().filter(|(_, c)| c.ci == Lit::TRUE) {
+            let not_p = self.m.canonical(!c.slots[0].p);
+            let have = self.nets[not_p.node() as usize][not_p.inverted() as usize];
+            if c.slots[0].sum.is_none() && need[not_p.node() as usize][not_p.inverted() as usize] && have.is_none() {
+                let id = self.out.num_nets;
+                let net = self.fresh(names.get(&not_p).cloned().unwrap_or_else(|| format!("n{id}")));
+                self.nets[not_p.node() as usize][not_p.inverted() as usize] = Some(net);
+                first_sum[i] = Some(net);
+            }
+        }
+        for i in (1..n as u32).rev() {
+            if used[i as usize] && self.m.is_and(i) {
+                for &l in self.m.best[i as usize].leaves() {
+                    used[self.m.canonical(Lit::new(l, false)).node() as usize] = true;
                 }
             }
         }
@@ -528,7 +605,7 @@ impl<'a> Emitter<'a> {
             let is_and = self.m.is_and(i);
             for inv in [false, true] {
                 let wanted = if inv { neg } else { is_and && (pos || !neg) };
-                if !wanted {
+                if !wanted || self.nets[i as usize][inv as usize].is_some() {
                     continue;
                 }
                 let id = self.out.num_nets;
@@ -540,6 +617,22 @@ impl<'a> Emitter<'a> {
             }
         }
 
+        self.emit_carries(&first_sum);
+        for (i, m) in d.net.muls.iter().enumerate() {
+            let v = |x: &[Lit]| x.iter().map(|&l| self.sink(l)).collect::<Vec<_>>();
+            let named = names.get(&m.p[0]).map(|n| n.strip_suffix("[0]").unwrap_or(n).to_string());
+            let dsp = Dsp {
+                name: named.unwrap_or_else(|| format!("dsp{i}")),
+                a: v(&m.a.bits),
+                b: v(&m.b.bits),
+                a_signed: m.a.signed,
+                b_signed: m.b.signed,
+                p: v(&m.p),
+                clk: m.clk.map(|c| self.sink(c)),
+                rst: m.rst.map(|r| self.sink(r)).filter(|&r| r != NET0),
+            };
+            self.out.dsps.push(dsp);
+        }
         for r in &d.regs {
             let dff = Dff {
                 clk: self.sink(r.clk),
@@ -570,6 +663,39 @@ impl<'a> Emitter<'a> {
         self.emit_signals();
         distinguish_names(&mut self.out);
         Ok(self.out)
+    }
+    /// Emite las cadenas en tramos de `max_carry` slots; cada tramo toma su acarreo del anterior por el tejido.
+    fn emit_carries(&mut self, first_sum: &[Option<NetId>]) {
+        let lut_of: HashMap<NetId, usize> = self.out.luts.iter().enumerate().map(|(i, l)| (l.output, i)).collect();
+        let mut taken = HashSet::new();
+        let net = |e: &Self, n: u32| e.nets[n as usize][0].unwrap_or(NET0);
+        for (chain, &first) in self.m.chains.iter().zip(first_sum) {
+            let mut ci = self.sink(chain.ci);
+            for (k, part) in chain.slots.chunks(self.d.net.max_carry().max(1)).enumerate() {
+                let mut bits = Vec::with_capacity(part.len());
+                for CarrySlot { p, di, co, sum } in part {
+                    let p = self.sink(*p);
+                    // Una LUT solo puede estar en un slot y una fuente necesita atravesar la suya.
+                    let own = lut_of.get(&p).copied();
+                    let lut = own.filter(|&l| taken.insert(l)).unwrap_or_else(|| {
+                        let output = self.fresh(format!("n{}", self.out.num_nets));
+                        let copy = own.map(|l| &self.out.luts[l]);
+                        let (inputs, truth_table) =
+                            copy.map_or(([p, NET0, NET0, NET0], VAR_TT[0]), |l| (l.inputs, l.truth_table));
+                        self.out.luts.push(Lut4 { inputs, truth_table, output, latch: false });
+                        self.out.luts.len() - 1
+                    });
+                    let (sum, co) = (sum.map(|n| net(self, n)), co.map(|n| net(self, n)));
+                    bits.push(CarryBit { lut, di: self.sink(*di), sum, co });
+                }
+                if let (0, Some(b)) = (k, bits.first_mut()) {
+                    b.sum = b.sum.or(first);
+                }
+                let next = bits.last().and_then(|b| b.co);
+                self.out.carries.push(CarryChain { ci, bits });
+                ci = next.unwrap_or(NET0);
+            }
+        }
     }
     /// Señales del analizador lógico: los puertos y después las internas en orden de declaración, hasta
     /// los topes `MAX_SIGNALS` y `MAX_SIGNAL_BITS`.

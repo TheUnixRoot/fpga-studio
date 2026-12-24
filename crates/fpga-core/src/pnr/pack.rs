@@ -16,13 +16,16 @@ pub(super) struct Packed {
     pub dff_ble: Vec<u32>,
 }
 
-/// Empareja cada DFF con la LUT que calcula su D. Si aun así sobran BLE respecto a `capacity`, junta
+/// Empareja cada DFF con la LUT (o el bit de suma) que calcula su D. Si aun así sobran BLE respecto a `capacity`, junta
 /// LUT y DFF sueltos; como cada tipo cabe por separado, el resultado siempre cabe.
 pub(super) fn pack(netlist: &Netlist, drivers: &[Option<Driver>], capacity: usize) -> Packed {
     let mut bles: Vec<Ble> = (0..netlist.luts.len() as u32).map(|i| Ble { lut: Some(i), dff: None }).collect();
     for (i, d) in (0u32..).zip(&netlist.dffs) {
         let free = match drivers.get(d.d as usize) {
             Some(Some(Driver::Lut(l))) => bles.get_mut(*l).filter(|b| b.dff.is_none()),
+            Some(Some(Driver::CarrySum { chain, bit } | Driver::CarryOut { chain, bit })) => {
+                bles.get_mut(netlist.carries[*chain].bits[*bit].lut).filter(|b| b.dff.is_none())
+            }
             _ => None,
         };
         match free {

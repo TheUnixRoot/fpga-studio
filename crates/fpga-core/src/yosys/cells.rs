@@ -35,7 +35,7 @@ impl Control {
 }
 
 /// Extiende o trunca un vector.
-fn extend(v: &[Lit], width: usize, signed: bool) -> Vec<Lit> {
+pub(super) fn extend(v: &[Lit], width: usize, signed: bool) -> Vec<Lit> {
     let fill = if signed { v.last().copied().unwrap_or(Lit::FALSE) } else { Lit::FALSE };
     (0..width).map(|i| v.get(i).copied().unwrap_or(fill)).collect()
 }
@@ -45,7 +45,7 @@ fn invert(v: &[Lit]) -> Vec<Lit> {
 }
 
 /// Suma con acarreo: `(suma, acarreo de cada bit)`.
-fn add(net: &mut LogicNet, a: &[Lit], b: &[Lit], cin: Lit) -> (Vec<Lit>, Vec<Lit>) {
+pub(super) fn add(net: &mut LogicNet, a: &[Lit], b: &[Lit], cin: Lit) -> (Vec<Lit>, Vec<Lit>) {
     let mut c = cin;
     a.iter()
         .zip(b)
@@ -252,7 +252,7 @@ impl<'c, 'a> Ctx<'c, 'a> {
     pub fn bit(&mut self, port: &str) -> R<Lit> {
         Ok(self.input(port, 1)?[0])
     }
-    fn bit_or(&mut self, port: &str, default: bool) -> R<Lit> {
+    pub fn bit_or(&mut self, port: &str, default: bool) -> R<Lit> {
         Ok(self.input_or(port, 1, default)?[0])
     }
     /// Entrada de control cuya polaridad da el parámetro `<port>_POLARITY`.
@@ -571,6 +571,7 @@ impl<'c, 'a> Ctx<'c, 'a> {
                 let (x, y) = (net.or_many(&a), net.or_many(&b));
                 extend(&[if op == "logic_and" { net.and(x, y) } else { net.or(x, y) }], w, false)
             }
+            "mul" if net.uses_dedicated() => net.product(&extend(&a, w, signed), &extend(&b, w, signed)),
             "mul" => {
                 let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
                 multiply(net, &a, &b, w, signed)
@@ -655,8 +656,7 @@ impl<'c, 'a> Ctx<'c, 'a> {
         let net = self.net();
         let mut co = Vec::with_capacity(w);
         for (&p, &g) in p.iter().zip(&g) {
-            let t = net.and(p, c);
-            c = net.or(g, t);
+            c = net.propagate(p, g, c);
             co.push(c);
         }
         self.output("CO", &co)
@@ -795,6 +795,7 @@ impl<'c, 'a> Ctx<'c, 'a> {
                 let a = self.bit("USER_SIGNAL_TO_GLOBAL_BUFFER")?;
                 self.output("GLOBAL_BUFFER_OUTPUT", &[a])?;
             }
+            "MAC16" => return self.sb_mac16(),
             "IO" | "GB_IO" => self.sb_io(prim == "GB_IO")?,
             _ => return Ok(false),
         }

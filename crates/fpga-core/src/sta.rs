@@ -4,12 +4,56 @@
 //! BRAM, el contenido de una BRAM escribible leída de forma asíncrona y las salidas de los latches.
 //! Capturan: D de los DFF, pines síncronos de las BRAM, salidas del top y entradas de los latches.
 //! Los resets asíncronos y los relojes no son caminos de datos.
+//!
+//! La holgura de *setup* compara el camino crítico con el periodo objetivo; la de *hold*, el camino más corto
+//! entre elementos con reloj y `t_hold`. Ver también los cruces de dominio en [`cdc`].
 
 use crate::device::{DelayModel, Device};
 use crate::netlist::{CombCell, Driver, NetId, Netlist, PortDir};
 use crate::pnr::{for_each_pin, Pin, PinMap, PinRole, PnrResult, Segment};
 use serde::Serialize;
 use std::ops::Range;
+
+pub mod cdc;
+
+pub use cdc::CdcReport;
+
+/// Reloj objetivo si no se indica otro.
+pub const DEFAULT_TARGET_MHZ: f64 = 50.0;
+/// Relojes objetivo admitidos, en MHz.
+pub const TARGET_MHZ: std::ops::RangeInclusive<f64> = 0.1..=1000.0;
+
+/// Valida un reloj objetivo.
+pub fn check_target(mhz: f64) -> Result<f64, String> {
+    if TARGET_MHZ.contains(&mhz) {
+        return Ok(mhz);
+    }
+    let (lo, hi) = (TARGET_MHZ.start(), TARGET_MHZ.end());
+    Err(format!("la frecuencia objetivo debe estar entre {lo} y {hi} MHz"))
+}
+
+/// PLL virtual: sintetiza el reloj objetivo a partir del oscilador de la placa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
+pub struct Pll {
+    pub clk_in_mhz: f64,
+    pub mul: u32,
+    pub div: u32,
+}
+
+impl Pll {
+    /// Factores admitidos en `mul` y `div`.
+    pub const FACTORS: std::ops::RangeInclusive<u32> = 1..=128;
+
+    /// `clk_in * mul / div`, en MHz.
+    pub fn output_mhz(&self) -> Result<f64, String> {
+        if !Pll::FACTORS.contains(&self.mul) || !Pll::FACTORS.contains(&self.div) {
+            let (lo, hi) = (Pll::FACTORS.start(), Pll::FACTORS.end());
+            return Err(format!("los factores de la PLL deben estar entre {lo} y {hi}"));
+        }
+        check_target(self.clk_in_mhz)?;
+        check_target(self.clk_in_mhz * f64::from(self.mul) / f64::from(self.div))
+    }
+}
 
 /// Extremos de captura incluidos en [`TimingReport::worst_endpoints`].
 const WORST_ENDPOINTS: usize = 10;
@@ -18,9 +62,9 @@ const NONE: u32 = u32::MAX;
 /// Elemento atravesado por el camino crítico, desde el lanzamiento hasta la captura.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PathStep {
-    /// `DFF`, `LUT4`, `BRAM` o `IO`.
+    /// `DFF`, `LUT4`, `BRAM`, `DSP`, `CARRY` (todos los bits seguidos de una cadena) o `IO`.
     pub kind: &'static str,
-    /// Índice en `Netlist::{luts, dffs, brams}` o en `PnrResult::ios`.
+    /// Índice en `Netlist::{luts, dffs, brams, dsps, carries}` o en `PnrResult::ios`.
     pub cell: usize,
     /// Net de salida de la celda, nombre de la memoria o bit de puerto.
     pub name: String,
@@ -46,6 +90,8 @@ pub struct EndpointTiming {
     pub arrival_ns: f64,
     /// Holgura respecto al periodo mínimo (0 en el camino crítico).
     pub slack_ns: f64,
+    /// Holgura respecto al periodo objetivo.
+    pub setup_slack_ns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -73,6 +119,18 @@ pub struct TimingReport {
     pub endpoints: usize,
     /// Los peores extremos, de menor a mayor holgura.
     pub worst_endpoints: Vec<EndpointTiming>,
+    pub target_freq_mhz: f64,
+    pub target_period_ns: f64,
+    /// `periodo objetivo - camino crítico`; `None` si no hay ningún camino.
+    pub setup_slack_ns: Option<f64>,
+    /// `camino más corto entre elementos con reloj - t_hold`.
+    pub hold_slack_ns: Option<f64>,
+    /// Ninguna holgura es negativa.
+    pub timing_met: bool,
+    /// `TIMING PASS` o `TIMING VIOLATION`.
+    pub status: &'static str,
+    /// Relojes del diseño y señales que cruzan entre ellos.
+    pub cdc: CdcReport,
 }
 
 /// Conexión de datos: del controlador de `net` a un pin de celda.
@@ -80,12 +138,18 @@ pub(crate) struct Arc {
     pub net: NetId,
     pub from: Pin,
     pub to: Pin,
+    /// Conexión fija de la cadena de acarreo: no usa el tejido general.
+    pub dedicated: bool,
+    /// Retardo propio de la entrada, además del cable.
+    pub entry: f64,
 }
 
 struct Launch {
     net: NetId,
     delay: f64,
     reg: bool,
+    /// Lo dispara un flanco de reloj (un registro que no es un latch).
+    clocked: bool,
 }
 
 struct CombNode {
@@ -100,6 +164,7 @@ struct Endpoint {
     arc: usize,
     delay: f64,
     reg: bool,
+    clocked: bool,
 }
 
 /// DAG temporal de una netlist; los retardos de las conexiones se aportan en cada análisis.
@@ -145,13 +210,17 @@ impl<'a> TimingGraph<'a> {
 
         for p in netlist.ports.iter().filter(|p| p.dir == PortDir::Input) {
             let nets = p.nets.iter().filter(|&&n| !is_clock[n as usize]);
-            g.launches.extend(nets.map(|&net| Launch { net, delay: dm.t_io, reg: false }));
+            g.launches.extend(nets.map(|&net| Launch { net, delay: dm.t_io, reg: false, clocked: false }));
         }
-        g.launches.extend(netlist.dffs.iter().map(|d| Launch { net: d.q, delay: dm.t_clk_q, reg: true }));
+        let clocked = |net: NetId, delay: f64| Launch { net, delay, reg: true, clocked: true };
+        g.launches.extend(netlist.dffs.iter().map(|d| clocked(d.q, dm.t_clk_q)));
         let latches = netlist.luts.iter().filter(|l| l.latch);
-        g.launches.extend(latches.map(|l| Launch { net: l.output, delay: dm.t_lut4, reg: true }));
+        g.launches.extend(latches.map(|l| Launch { clocked: false, ..clocked(l.output, dm.t_lut4) }));
         for r in netlist.brams.iter().flat_map(|b| &b.read_ports).filter(|r| r.clk.is_some()) {
-            g.launches.extend(r.data.iter().map(|&net| Launch { net, delay: dm.t_bram, reg: true }));
+            g.launches.extend(r.data.iter().map(|&net| clocked(net, dm.t_bram)));
+        }
+        for d in netlist.dsps.iter().filter(|d| d.clk.is_some()) {
+            g.launches.extend(d.p.iter().map(|&net| clocked(net, dm.t_dsp_clk_q)));
         }
 
         for cell in order {
@@ -161,7 +230,7 @@ impl<'a> TimingGraph<'a> {
                     let l = &netlist.luts[i];
                     for n in l.used_inputs() {
                         if l.latch {
-                            g.endpoint(&pins, n, Pin::Lut(i), dm.t_setup, true);
+                            g.endpoint(&pins, n, Pin::Lut(i), dm.t_setup, true, false);
                         } else {
                             g.arc(&pins, n, Pin::Lut(i));
                         }
@@ -178,13 +247,34 @@ impl<'a> TimingGraph<'a> {
                     }
                     (dm.t_bram, b.write_port.is_some())
                 }
+                CombCell::Dsp(dsp) => {
+                    for (i, &n) in netlist.dsps[dsp].a.iter().chain(&netlist.dsps[dsp].b).enumerate() {
+                        g.arc(&pins, n, Pin::dsp_factor(&netlist.dsps[dsp], dsp, i));
+                    }
+                    (dm.t_dsp, false)
+                }
+                CombCell::CarrySum { chain, bit } | CombCell::CarryOut { chain, bit } => {
+                    let c = &netlist.carries[chain];
+                    let to = Pin::Carry { chain, lut: c.bits[bit].lut };
+                    let sum = matches!(cell, CombCell::CarrySum { .. });
+                    g.special_arc(&pins, netlist.luts[c.bits[bit].lut].output, to, true, dm.t_carry_in);
+                    if !sum {
+                        g.special_arc(&pins, c.bits[bit].di, to, false, dm.t_carry_in);
+                    }
+                    let entry = if bit == 0 { dm.t_carry_in } else { 0.0 };
+                    g.special_arc(&pins, c.carry_in(bit), to, bit > 0, entry);
+                    (if sum { dm.t_carry_sum } else { dm.t_carry_hop }, false)
+                }
             };
             let arcs = first..g.arcs.len();
             g.nodes.push(CombNode { cell, arcs, delay, stored });
         }
         for_each_pin(netlist, |net, pin, role| match role {
-            PinRole::Setup => g.endpoint(&pins, net, pin, dm.t_setup, true),
-            PinRole::Output => g.endpoint(&pins, net, pin, dm.t_io, false),
+            PinRole::Setup if matches!(pin, Pin::Dsp { .. }) => {
+                g.endpoint(&pins, net, pin, dm.t_dsp_setup, true, true);
+            }
+            PinRole::Setup => g.endpoint(&pins, net, pin, dm.t_setup, true, true),
+            PinRole::Output => g.endpoint(&pins, net, pin, dm.t_io, false, false),
             PinRole::Comb | PinRole::Clock | PinRole::Reset => {}
         });
         Ok(g)
@@ -192,22 +282,47 @@ impl<'a> TimingGraph<'a> {
 
     /// Añade un arco si el net no es constante.
     fn arc(&mut self, pins: &PinMap, net: NetId, to: Pin) -> Option<usize> {
+        self.special_arc(pins, net, to, false, 0.0)
+    }
+    fn special_arc(&mut self, pins: &PinMap, net: NetId, to: Pin, dedicated: bool, entry: f64) -> Option<usize> {
         let from = pins.driver(self.netlist, self.drivers[net as usize]?)?;
-        self.arcs.push(Arc { net, from, to });
+        self.arcs.push(Arc { net, from, to, dedicated, entry });
         Some(self.arcs.len() - 1)
     }
 
-    fn endpoint(&mut self, pins: &PinMap, net: NetId, to: Pin, delay: f64, reg: bool) {
+    fn endpoint(&mut self, pins: &PinMap, net: NetId, to: Pin, delay: f64, reg: bool, clocked: bool) {
         if let Some(arc) = self.arc(pins, net, to) {
-            self.endpoints.push(Endpoint { arc, delay, reg });
+            self.endpoints.push(Endpoint { arc, delay, reg, clocked });
         }
     }
 
     fn outputs(&self, cell: CombCell) -> &'a [NetId] {
-        match cell {
-            CombCell::Lut(i) => std::slice::from_ref(&self.netlist.luts[i].output),
-            CombCell::BramRead { bram, port } => &self.netlist.brams[bram].read_ports[port].data,
+        self.netlist.comb_outputs(cell)
+    }
+
+    /// Retardo de una conexión. `hops == None`: red global dedicada. `same_slot`: ambos pines están en el mismo.
+    pub fn arc_delay(&self, arc: &Arc, dm: &DelayModel, hops: Option<u32>, same_slot: bool) -> f64 {
+        let from_slot = matches!((arc.from, arc.to), (Pin::Lut(_) | Pin::Carry { .. }, Pin::Dff(_)));
+        let paired = arc.dedicated || from_slot && same_slot;
+        arc.entry + wire_delay(dm, hops, self.fanout[arc.net as usize], paired)
+    }
+
+    /// Camino más corto entre elementos con reloj, sin contar el tiempo de *hold*.
+    fn shortest(&self, delay: &[f64]) -> Option<f64> {
+        let mut time = vec![f64::INFINITY; self.drivers.len()];
+        for l in self.launches.iter().filter(|l| l.clocked) {
+            time[l.net as usize] = l.delay;
         }
+        for node in &self.nodes {
+            let start = if node.stored { 0.0 } else { f64::INFINITY };
+            let first = node.arcs.clone().map(|a| time[self.arcs[a].net as usize] + delay[a]).fold(start, f64::min);
+            for &out in self.outputs(node.cell) {
+                time[out as usize] = first + node.delay;
+            }
+        }
+        let ends = self.endpoints.iter().filter(|e| e.clocked);
+        let worst = ends.map(|e| time[self.arcs[e.arc].net as usize] + delay[e.arc]).fold(f64::INFINITY, f64::min);
+        worst.is_finite().then_some(worst)
     }
 
     /// Llegadas desde los lanzamientos de registro y/o de entrada.
@@ -264,13 +379,15 @@ impl<'a> TimingGraph<'a> {
         }
     }
 
-    /// Celda a la que pertenece un pin: `(tipo, índice, nombre)`.
-    fn describe(&self, pin: Pin) -> (&'static str, usize, String) {
+    /// Celda a la que pertenece un pin: `(tipo, índice, nombre)`. `net` es la que entra o sale por él.
+    fn describe(&self, pin: Pin, net: NetId) -> (&'static str, usize, String) {
         let net_name = |n: NetId| self.netlist.net_names.get(n as usize).cloned().unwrap_or_else(|| format!("n{n}"));
         match pin {
             Pin::Lut(i) => ("LUT4", i, net_name(self.netlist.luts[i].output)),
             Pin::Dff(i) => ("DFF", i, net_name(self.netlist.dffs[i].q)),
             Pin::Bram { bram, .. } => ("BRAM", bram, self.netlist.brams[bram].name.clone()),
+            Pin::Dsp { dsp, .. } => ("DSP", dsp, self.netlist.dsps[dsp].name.clone()),
+            Pin::Carry { chain, .. } => ("CARRY", chain, net_name(net)),
             Pin::Io(i) => {
                 let mut rest = i;
                 for p in &self.netlist.ports {
@@ -304,22 +421,32 @@ pub(crate) fn wire_delay(dm: &DelayModel, hops: Option<u32>, fanout: u32, paired
     }
 }
 
-/// Calcula el camino crítico y la frecuencia máxima del diseño ya rutado.
+/// Calcula el camino crítico y la frecuencia máxima del diseño ya rutado, con el reloj objetivo por defecto.
 pub fn analyze(netlist: &Netlist, device: &Device, pnr: &PnrResult) -> Result<TimingReport, String> {
+    analyze_with(netlist, device, pnr, DEFAULT_TARGET_MHZ)
+}
+
+/// Como [`analyze`], para un reloj objetivo de `target_mhz` (un valor de [`check_target`]).
+pub fn analyze_with(
+    netlist: &Netlist,
+    device: &Device,
+    pnr: &PnrResult,
+    target_mhz: f64,
+) -> Result<TimingReport, String> {
+    let target_period_ns = 1000.0 / check_target(target_mhz)?;
     let dm = &device.delays;
     let g = TimingGraph::build(netlist, dm)?;
     let place = |pin: Pin| pnr.locate(pin).ok_or_else(|| "el emplazamiento no corresponde a esta netlist".to_string());
     let mut delay = Vec::with_capacity(g.arcs.len());
     for a in &g.arcs {
         let (from, to) = (place(a.from)?, place(a.to)?);
-        let hops = if pnr.is_global(a.net) {
+        let hops = if a.dedicated || pnr.is_global(a.net) {
             None
         } else {
             let hops = pnr.hops(a.net, to.0, to.1);
             Some(hops.ok_or_else(|| format!("el net {} no está rutado hasta ({}, {})", a.net, to.0, to.1))?)
         };
-        let paired = matches!((a.from, a.to), (Pin::Lut(_), Pin::Dff(_))) && from == to;
-        delay.push(wire_delay(dm, hops, g.fanout[a.net as usize], paired));
+        delay.push(g.arc_delay(a, dm, hops, from == to));
     }
 
     // Dos pasadas separadas (registros / entradas) para conocer el tipo exacto de cada camino.
@@ -354,13 +481,23 @@ pub fn analyze(netlist: &Netlist, device: &Device, pnr: &PnrResult) -> Result<Ti
         fmax_reg2reg_mhz: reg2reg.is_finite().then(|| 1000.0 / reg2reg),
         endpoints: ends.len(),
         worst_endpoints: Vec::new(),
+        target_freq_mhz: target_mhz,
+        target_period_ns,
+        setup_slack_ns: ends.first().map(|e| target_period_ns - e.0),
+        hold_slack_ns: g.shortest(&delay).map(|t| t - dm.t_hold),
+        timing_met: true,
+        status: "TIMING PASS",
+        cdc: cdc::analyze(netlist, &g.drivers),
     };
+    if [report.setup_slack_ns, report.hold_slack_ns].into_iter().flatten().any(|s| s < 0.0) {
+        (report.timing_met, report.status) = (false, "TIMING VIOLATION");
+    }
     let Some(&(critical, worst, from_reg)) = ends.first() else {
         return Ok(report);
     };
     for &(arrival_ns, i, from_reg) in ends.iter().take(WORST_ENDPOINTS) {
         let e = &g.endpoints[i];
-        let (kind, _, name) = g.describe(g.arcs[e.arc].to);
+        let (kind, _, name) = g.describe(g.arcs[e.arc].to, g.arcs[e.arc].net);
         let path_kind = path_kind(from_reg, e.reg);
         report.worst_endpoints.push(EndpointTiming {
             kind,
@@ -368,6 +505,7 @@ pub fn analyze(netlist: &Netlist, device: &Device, pnr: &PnrResult) -> Result<Ti
             path_kind,
             arrival_ns,
             slack_ns: critical - arrival_ns,
+            setup_slack_ns: target_period_ns - arrival_ns,
         });
     }
 
@@ -382,7 +520,7 @@ pub fn analyze(netlist: &Netlist, device: &Device, pnr: &PnrResult) -> Result<Ti
     chain.reverse();
 
     let mut step = |pin: Pin, net: NetId, wire_ns: f64, arrival_ns: f64, logic_ns: f64| -> Result<(), String> {
-        let (kind, cell, name) = g.describe(pin);
+        let (kind, cell, name) = g.describe(pin, net);
         let (x, y, slot) = place(pin)?;
         report.logic_ns += logic_ns;
         report.routing_ns += wire_ns;
@@ -391,20 +529,24 @@ pub fn analyze(netlist: &Netlist, device: &Device, pnr: &PnrResult) -> Result<Ti
     };
     let t0 = arr.time[launch as usize];
     step(g.arcs[chain[0]].from, launch, 0.0, t0, t0)?;
+    // Los bits consecutivos de una cadena de acarreo forman un único paso.
+    let (mut entered, mut wire) = (t0, 0.0);
     for (i, &a) in chain.iter().enumerate() {
         let arc = &g.arcs[a];
-        let at_pin = arr.time[arc.net as usize] + delay[a];
+        wire += delay[a] - arc.entry;
         match chain.get(i + 1).map(|&next| &g.arcs[next]) {
+            Some(next) if next.dedicated && matches!(next.from, Pin::Carry { .. }) => {}
             // El paso se sitúa en el pin por el que el camino sale de la celda.
             Some(next) => {
                 let t = arr.time[next.net as usize];
-                step(next.from, next.net, delay[a], t, t - at_pin)?;
+                step(next.from, next.net, wire, t, t - entered - wire)?;
+                (entered, wire) = (t, 0.0);
             }
-            None => step(arc.to, arc.net, delay[a], critical, end.delay)?,
+            None => step(arc.to, arc.net, wire, critical, critical - entered - wire)?,
         }
     }
     report.lut_levels = chain[..chain.len() - 1].iter().filter(|&&a| matches!(g.arcs[a].to, Pin::Lut(_))).count();
-    for &a in &chain {
+    for &a in chain.iter().filter(|&&a| !g.arcs[a].dedicated) {
         let to = place(g.arcs[a].to)?;
         report.segments.extend(pnr.path_to(g.arcs[a].net, to.0, to.1));
     }
@@ -512,6 +654,7 @@ mod tests {
                         }
                     }
                 }
+                _ => unreachable!("el generador no crea recursos dedicados"),
             }
         }
     }

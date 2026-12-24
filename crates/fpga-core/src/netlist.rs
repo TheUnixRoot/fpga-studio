@@ -1,4 +1,5 @@
-//! Representación unificada a nivel de tecnología: `LUT4` + `DFF` + `BRAM` + puertos top-level.
+//! Representación unificada a nivel de tecnología: `LUT4` + `DFF` + `BRAM` + `DSP` + cadenas de acarreo + puertos
+//! top-level.
 
 use serde::Serialize;
 
@@ -28,6 +29,28 @@ impl Lut4 {
     /// Entradas realmente conectadas (no constantes).
     pub fn used_inputs(&self) -> impl Iterator<Item = NetId> + '_ {
         self.inputs.iter().copied().filter(|&n| n > NET1)
+    }
+    /// La única entrada de la que depende la salida, si la LUT es un buffer o un inversor.
+    pub fn single_input(&self) -> Option<NetId> {
+        let mut only = None;
+        for net in self.used_inputs() {
+            let eval = |v: bool, rest: usize| {
+                let bit = |k: usize| match self.inputs[k] {
+                    x if x == net => v as usize,
+                    NET1 => 1,
+                    NET0 => 0,
+                    x => rest >> self.inputs.iter().position(|&y| y == x).unwrap_or(k) & 1,
+                };
+                self.eval((0..4).map(|k| bit(k) << k).sum())
+            };
+            if (0..16).any(|rest| eval(false, rest) != eval(true, rest)) {
+                if only.is_some_and(|o| o != net) {
+                    return None;
+                }
+                only = Some(net);
+            }
+        }
+        only
     }
 }
 
@@ -94,6 +117,71 @@ pub struct MemoryInfo {
     pub blocks: Vec<usize>,
 }
 
+/// Bit de una cadena de acarreo. Comparte slot de CLB con su LUT4, que calcula la propagación `p`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryBit {
+    /// Índice en [`Netlist::luts`]; cada LUT pertenece como mucho a un bit.
+    pub lut: usize,
+    /// Acarreo generado cuando `p` vale 0.
+    pub di: NetId,
+    /// `p ^ ci`
+    pub sum: Option<NetId>,
+    /// `p ? ci : di`. Solo puede faltar en el último bit.
+    pub co: Option<NetId>,
+}
+
+/// Cadena de acarreo dedicada (`CarryChain`): slots consecutivos de una misma columna de CLB, de arriba abajo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryChain {
+    /// Acarreo de entrada del primer bit; los demás toman el `co` del anterior.
+    pub ci: NetId,
+    pub bits: Vec<CarryBit>,
+}
+
+impl CarryChain {
+    /// Acarreo que entra en el bit `i`.
+    pub fn carry_in(&self, i: usize) -> NetId {
+        match i.checked_sub(1).and_then(|k| self.bits.get(k)) {
+            Some(b) => b.co.unwrap_or(NET0),
+            None => self.ci,
+        }
+    }
+}
+
+/// Bloque DSP: multiplicador de 18×18 bits (`p = a * b`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Dsp {
+    pub name: String,
+    /// LSB primero, 18 bits como mucho.
+    pub a: Vec<NetId>,
+    pub b: Vec<NetId>,
+    /// El bit más alto de `a` es su signo.
+    pub a_signed: bool,
+    pub b_signed: bool,
+    /// LSB primero; `p.len() == a.len() + b.len()`.
+    pub p: Vec<NetId>,
+    /// Registro de salida opcional: flanco de subida, arranca a 0.
+    pub clk: Option<NetId>,
+    /// Reset asíncrono (a 0) del registro de salida; solo si hay `clk`.
+    pub rst: Option<NetId>,
+}
+
+impl Dsp {
+    /// Producto de los valores de los pines.
+    pub fn multiply(&self, a: u64, b: u64) -> u64 {
+        let value = |v: u64, bits: usize, signed: bool| {
+            let shift = 64 - bits.clamp(1, 64) as u32;
+            if signed {
+                ((v << shift) as i64) >> shift
+            } else {
+                ((v << shift) >> shift) as i64
+            }
+        };
+        let p = value(a, self.a.len(), self.a_signed).wrapping_mul(value(b, self.b.len(), self.b_signed));
+        p as u64 & (u64::MAX >> (64 - self.p.len().clamp(1, 64)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PortDir {
@@ -132,6 +220,8 @@ pub struct Netlist {
     pub luts: Vec<Lut4>,
     pub dffs: Vec<Dff>,
     pub brams: Vec<Bram>,
+    pub dsps: Vec<Dsp>,
+    pub carries: Vec<CarryChain>,
     pub memories: Vec<MemoryInfo>,
     pub ports: Vec<TopPort>,
     /// Incluye los puertos top-level.
@@ -145,10 +235,31 @@ pub struct Netlist {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Driver {
     Const,
-    Input { port: usize, bit: usize },
+    Input {
+        port: usize,
+        bit: usize,
+    },
     Lut(usize),
     Dff(usize),
-    Bram { bram: usize, port: usize, bit: usize },
+    Bram {
+        bram: usize,
+        port: usize,
+        bit: usize,
+    },
+    Dsp {
+        dsp: usize,
+        bit: usize,
+    },
+    /// Salida `sum` de un bit de acarreo.
+    CarrySum {
+        chain: usize,
+        bit: usize,
+    },
+    /// Salida `co` de un bit de acarreo.
+    CarryOut {
+        chain: usize,
+        bit: usize,
+    },
 }
 
 impl Netlist {
@@ -183,6 +294,30 @@ impl Netlist {
             for (p, r) in b.read_ports.iter().enumerate() {
                 for (bit, &n) in r.data.iter().enumerate() {
                     set(n, Driver::Bram { bram: i, port: p, bit })?;
+                }
+            }
+        }
+        for (i, d) in self.dsps.iter().enumerate() {
+            if d.p.len() != d.a.len() + d.b.len() || d.a.len().max(d.b.len()) > 18 || d.a.is_empty() || d.b.is_empty() {
+                return Err(format!("el DSP '{}' tiene anchos no válidos", d.name));
+            }
+            for (bit, &n) in d.p.iter().enumerate() {
+                set(n, Driver::Dsp { dsp: i, bit })?;
+            }
+        }
+        let mut in_chain = vec![false; self.luts.len()];
+        for (chain, c) in self.carries.iter().enumerate() {
+            for (bit, b) in c.bits.iter().enumerate() {
+                let free =
+                    self.luts.get(b.lut).is_some_and(|l| !l.latch) && !std::mem::replace(&mut in_chain[b.lut], true);
+                if !free || (b.co.is_none() && bit + 1 < c.bits.len()) {
+                    return Err(format!("el bit {bit} de la cadena de acarreo {chain} no es válido"));
+                }
+                if let Some(n) = b.sum {
+                    set(n, Driver::CarrySum { chain, bit })?;
+                }
+                if let Some(n) = b.co {
+                    set(n, Driver::CarryOut { chain, bit })?;
                 }
             }
         }
@@ -223,6 +358,13 @@ impl Netlist {
                 w.addr.iter().chain(&w.data).for_each(|&n| f(n));
             }
         }
+        for d in &self.dsps {
+            d.a.iter().chain(&d.b).chain(&d.clk).chain(&d.rst).for_each(|&n| f(n));
+        }
+        for c in &self.carries {
+            f(c.ci);
+            c.bits.iter().for_each(|b| f(b.di));
+        }
         for p in &self.ports {
             if p.dir == PortDir::Output {
                 p.nets.iter().for_each(|&n| f(n));
@@ -238,37 +380,65 @@ impl Netlist {
         self.ports.iter().map(|p| p.nets.len()).sum()
     }
 
-    /// Índices de LUT en orden topológico (las aristas que salen de LUT `latch` y las lecturas
+    /// Nets que lee una celda combinacional.
+    pub fn comb_inputs(&self, c: CombCell) -> Vec<NetId> {
+        match c {
+            CombCell::Lut(i) => self.luts[i].inputs.to_vec(),
+            CombCell::BramRead { bram, port } => self.brams[bram].read_ports[port].addr.clone(),
+            CombCell::Dsp(i) => self.dsps[i].a.iter().chain(&self.dsps[i].b).copied().collect(),
+            CombCell::CarrySum { chain, bit } => {
+                let c = &self.carries[chain];
+                vec![self.luts[c.bits[bit].lut].output, c.carry_in(bit)]
+            }
+            CombCell::CarryOut { chain, bit } => {
+                let c = &self.carries[chain];
+                vec![self.luts[c.bits[bit].lut].output, c.bits[bit].di, c.carry_in(bit)]
+            }
+        }
+    }
+    /// Nets que controla una celda combinacional.
+    pub fn comb_outputs(&self, c: CombCell) -> &[NetId] {
+        match c {
+            CombCell::Lut(i) => std::slice::from_ref(&self.luts[i].output),
+            CombCell::BramRead { bram, port } => &self.brams[bram].read_ports[port].data,
+            CombCell::Dsp(i) => &self.dsps[i].p,
+            CombCell::CarrySum { chain, bit } => self.carries[chain].bits[bit].sum.as_slice(),
+            CombCell::CarryOut { chain, bit } => self.carries[chain].bits[bit].co.as_slice(),
+        }
+    }
+
+    /// Celdas combinacionales en orden topológico (las aristas que salen de LUT `latch` y las lecturas
     /// síncronas de BRAM no cuentan; las lecturas asíncronas de BRAM sí crean dependencia).
-    /// Los elementos `CombCell::BramRead` aparecen intercalados en el orden.
     pub fn topo_order(&self) -> Result<Vec<CombCell>, String> {
         let drv = self.drivers()?;
         let mut cells: Vec<CombCell> = (0..self.luts.len()).map(CombCell::Lut).collect();
-        let mut port_cell = std::collections::HashMap::new();
-        for (b, br) in self.brams.iter().enumerate() {
-            for (p, r) in br.read_ports.iter().enumerate() {
-                if r.clk.is_none() {
-                    port_cell.insert((b, p), cells.len());
-                    cells.push(CombCell::BramRead { bram: b, port: p });
-                }
+        for (bram, br) in self.brams.iter().enumerate() {
+            let ports = br.read_ports.iter().enumerate().filter(|(_, r)| r.clk.is_none());
+            cells.extend(ports.map(|(port, _)| CombCell::BramRead { bram, port }));
+        }
+        cells.extend((0..self.dsps.len()).filter(|&i| self.dsps[i].clk.is_none()).map(CombCell::Dsp));
+        for (chain, c) in self.carries.iter().enumerate() {
+            for (bit, b) in c.bits.iter().enumerate() {
+                cells.extend(b.sum.map(|_| CombCell::CarrySum { chain, bit }));
+                cells.extend(b.co.map(|_| CombCell::CarryOut { chain, bit }));
             }
         }
-        let inputs_of = |c: CombCell| -> &[NetId] {
-            match c {
-                CombCell::Lut(i) => &self.luts[i].inputs,
-                CombCell::BramRead { bram, port } => &self.brams[bram].read_ports[port].addr,
-            }
+        // Las LUT van primero: su posición es su índice.
+        let other: std::collections::HashMap<CombCell, usize> =
+            cells.iter().enumerate().skip(self.luts.len()).map(|(i, &c)| (c, i)).collect();
+        let source = |d: Driver| match d {
+            Driver::Lut(l) => (!self.luts[l].latch).then_some(l),
+            Driver::Bram { bram, port, .. } => other.get(&CombCell::BramRead { bram, port }).copied(),
+            Driver::Dsp { dsp, .. } => other.get(&CombCell::Dsp(dsp)).copied(),
+            Driver::CarrySum { chain, bit } => other.get(&CombCell::CarrySum { chain, bit }).copied(),
+            Driver::CarryOut { chain, bit } => other.get(&CombCell::CarryOut { chain, bit }).copied(),
+            Driver::Const | Driver::Input { .. } | Driver::Dff(_) => None,
         };
         let mut indeg = vec![0u32; cells.len()];
         let mut succ: Vec<Vec<u32>> = vec![Vec::new(); cells.len()];
         for (ci, &c) in cells.iter().enumerate() {
-            for &n in inputs_of(c) {
-                let src = match drv[n as usize] {
-                    Some(Driver::Lut(l)) if !self.luts[l].latch => Some(l),
-                    Some(Driver::Bram { bram, port, .. }) => port_cell.get(&(bram, port)).copied(),
-                    _ => None,
-                };
-                if let Some(s) = src {
+            for n in self.comb_inputs(c) {
+                if let Some(s) = drv[n as usize].and_then(source) {
                     succ[s].push(ci as u32);
                     indeg[ci] += 1;
                 }
@@ -297,5 +467,18 @@ impl Netlist {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CombCell {
     Lut(usize),
-    BramRead { bram: usize, port: usize },
+    BramRead {
+        bram: usize,
+        port: usize,
+    },
+    /// DSP sin registro de salida.
+    Dsp(usize),
+    CarrySum {
+        chain: usize,
+        bit: usize,
+    },
+    CarryOut {
+        chain: usize,
+        bit: usize,
+    },
 }

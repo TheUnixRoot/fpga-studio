@@ -15,7 +15,9 @@ mod tests;
 
 use crate::design::*;
 use crate::error::{Diagnostic, Loc, Stage};
-use crate::logic::{CombLoop, LLatch, LMem, LPort, LRead, LReg, LWrite, Lit, LogicDesign, Node};
+use crate::logic::{
+    CombLoop, LLatch, LMem, LPort, LRead, LReg, LWrite, Lit, LogicDesign, LogicNet, Node, ResolveReport, DSP_WIDTH,
+};
 use crate::netlist::{CombCell, Netlist, PortDir};
 use crate::techmap::{self, Goal};
 use exec::{Env, Slot};
@@ -33,6 +35,25 @@ const MAX_LOOP_NAMES: usize = 8;
 /// Alias (conexiones de puertos entre módulos) que se siguen hasta el origen de un reloj.
 const MAX_CLOCK_HOPS: usize = 4 * limits::MAX_HIERARCHY_DEPTH;
 
+/// Recursos dedicados que puede usar la síntesis. Por defecto ninguno: todo se hace con LUT4.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SynthOptions {
+    /// Bloques DSP del chip; los productos que no quepan se construyen con LUT4.
+    pub dsp_blocks: usize,
+    /// Slots de una columna de CLB: longitud máxima de una cadena de acarreo (0 = sin cadenas).
+    pub carry_slots: usize,
+}
+
+impl SynthOptions {
+    /// Red vacía con estos recursos.
+    pub(crate) fn new_net(&self) -> LogicNet {
+        let mut net = LogicNet::new();
+        net.set_dsp(self.dsp_blocks);
+        net.set_carry(self.carry_slots);
+        net
+    }
+}
+
 /// Resumen numérico de la síntesis.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SynthStats {
@@ -43,6 +64,9 @@ pub struct SynthStats {
     pub dffs: usize,
     /// Bloques BRAM físicos.
     pub brams: usize,
+    pub dsps: usize,
+    /// Slots de CLB que usan su cadena de acarreo.
+    pub carry_bits: usize,
     /// Bits de latch.
     pub latches: usize,
     /// Niveles de LUT del camino combinacional más largo.
@@ -76,6 +100,8 @@ impl Lowered {
             luts: netlist.luts.len(),
             dffs: netlist.dffs.len(),
             brams: netlist.brams.len(),
+            dsps: netlist.dsps.len(),
+            carry_bits: netlist.carries.iter().map(|c| c.bits.len()).sum(),
             latches: self.logic.latches.len(),
             depth_levels: lut_depth(&netlist),
             removed_regs: self.removed_regs,
@@ -98,10 +124,15 @@ pub fn lower(design: &Design) -> Result<(LogicDesign, Vec<Diagnostic>), Vec<Diag
 ///
 /// Las memorias pequeñas con accesos imposibles para una BRAM se convierten en registros (ver `memregs`).
 pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
+    elaborate_with(design, &SynthOptions::default())
+}
+
+/// Como [`elaborate`], aprovechando los recursos dedicados de `options`.
+pub fn elaborate_with(design: &Design, options: &SynthOptions) -> Result<Lowered, Vec<Diagnostic>> {
     let mut pending = mixed_memories(design);
     let mut work = 0;
     if pending.is_empty() {
-        let mut lw = Lowerer::new(design, &[], 0);
+        let mut lw = Lowerer::new(design, &[], 0, options);
         lw.run()?;
         if lw.unmappable.is_empty() {
             return lw.finish();
@@ -118,7 +149,7 @@ pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
         converted.append(&mut pending);
         let (rewritten, banks) = memregs::to_registers(design, |m| converted.contains_key(&m));
         // El presupuesto de trabajo es común a todas las pasadas: si no, cada una podría agotarlo.
-        let mut lw = Lowerer::new(&rewritten, &banks, work);
+        let mut lw = Lowerer::new(&rewritten, &banks, work, options);
         lw.run()?;
         work = lw.g.work();
         if lw.unmappable.is_empty() {
@@ -230,6 +261,10 @@ fn lut_depth(nl: &Netlist) -> usize {
                 let r = &nl.brams[bram].read_ports[port];
                 let d = r.addr.iter().map(|&n| level[n as usize]).max().unwrap_or(0);
                 r.data.iter().for_each(|&n| level[n as usize] = d);
+            }
+            _ => {
+                let d = nl.comb_inputs(c).iter().map(|&n| level[n as usize]).max().unwrap_or(0);
+                nl.comb_outputs(c).iter().for_each(|&n| level[n as usize] = d);
             }
         }
     }
@@ -383,8 +418,8 @@ fn count_uses(root: &Expr, uses: &mut [u32]) {
 
 impl<'a> Lowerer<'a> {
     /// `spent`: trabajo ya consumido por pasadas anteriores.
-    fn new(d: &'a Design, banks: &[Bank], spent: usize) -> Self {
-        let mut g = Gates::new();
+    fn new(d: &'a Design, banks: &[Bank], spent: usize, options: &SynthOptions) -> Self {
+        let mut g = Gates::with_net(options.new_net());
         g.charge(spent);
         let mut base = Vec::with_capacity(d.signals.len());
         let mut total = 0usize;
@@ -928,6 +963,7 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         ld.net = std::mem::take(&mut self.g.net);
+        let wide_muls = ld.net.wide_muls;
         if live_nodes(&ld) > MAX_LIVE_NODES {
             self.loc = Loc::default();
             return Err(vec![self.stop_diagnostic(Stop::TooLarge)]);
@@ -988,6 +1024,7 @@ impl<'a> Lowerer<'a> {
                 s.loc,
             ));
         }
+        self.diags.extend(multiplier_notes(&report, wide_muls));
         let gone: HashSet<&str> = report.removed_mems.iter().map(String::as_str).collect();
         for m in d.memories.iter().filter(|m| gone.contains(m.name.as_str())) {
             self.diags.push(Diagnostic::info(
@@ -1038,6 +1075,24 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// Avisa de los productos que no han ido a un DSP pese a estar activados.
+pub(crate) fn multiplier_notes(report: &ResolveReport, wide: usize) -> Vec<Diagnostic> {
+    let info = |msg| Diagnostic::info(Stage::Synth, "MUL_IN_LUTS", msg, Loc::default());
+    let count =
+        |n: usize| if n == 1 { "una multiplicación se hace".into() } else { format!("{n} multiplicaciones se hacen") };
+    let mut notes = Vec::new();
+    if let Some((a, b)) = report.spilled_muls.first() {
+        let n = count(report.spilled_muls.len());
+        notes.push(info(format!("{n} con LUT4 (la mayor, de {a}×{b} bits) porque no quedan bloques DSP libres")));
+    }
+    if wide > 0 {
+        let n = count(wide);
+        notes
+            .push(info(format!("{n} con LUT4 porque algún factor tiene más de los {DSP_WIDTH} bits de un bloque DSP")));
+    }
+    notes
+}
+
 fn loop_diagnostic(l: &CombLoop) -> Diagnostic {
     let loc = l.wires.first().map_or(Loc::default(), |w| w.1);
     // `resolve` da los cables del consumidor al productor; se muestran en el sentido de los datos.
@@ -1086,7 +1141,7 @@ fn group_bits<'n>(
     out
 }
 
-/// Nodos AND alcanzables desde cualquier sumidero.
+/// Puertas alcanzables desde cualquier sumidero.
 fn live_nodes(ld: &LogicDesign) -> usize {
     let mut seen = vec![false; ld.net.len()];
     let mut stack = Vec::new();
@@ -1096,14 +1151,8 @@ fn live_nodes(ld: &LogicDesign) -> usize {
         if std::mem::replace(&mut seen[n as usize], true) {
             continue;
         }
-        match ld.net.node(n) {
-            Node::And(a, b) => {
-                count += 1;
-                stack.extend([a.node(), b.node()]);
-            }
-            Node::Wire(Some(d)) => stack.push(d.node()),
-            _ => {}
-        }
+        count += usize::from(matches!(ld.net.node(n), Node::And(..) | Node::Carry { .. } | Node::Sum { .. }));
+        stack.extend(ld.net.operands(n).into_iter().flatten().map(Lit::node));
     }
     count
 }

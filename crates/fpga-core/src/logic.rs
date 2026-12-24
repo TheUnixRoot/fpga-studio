@@ -11,6 +11,12 @@ use crate::error::Loc;
 use crate::netlist::PortDir;
 use std::collections::{HashMap, HashSet};
 
+mod carry;
+mod mul;
+
+pub use carry::{CarrySlot, Chain};
+pub use mul::{Factor, LMul, DSP_WIDTH};
+
 /// Literal: nodo + polaridad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Lit(u32);
@@ -57,18 +63,45 @@ pub enum Node {
     And(Lit, Lit),
     /// Cable con nombre cuyo controlador se conecta más tarde.
     Wire(Option<Lit>),
+    /// Multiplexor de la cadena de acarreo: `p ? ci : di`.
+    Carry {
+        p: Lit,
+        di: Lit,
+        ci: Lit,
+    },
+    /// XOR de suma de la cadena de acarreo: `p ^ ci`.
+    Sum {
+        p: Lit,
+        ci: Lit,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct LogicNet {
     nodes: Vec<Node>,
     strash: HashMap<(Lit, Lit), u32>,
+    /// Nodos `Carry` (`di` presente) y `Sum` ya creados.
+    chained: HashMap<(Lit, Option<Lit>, Lit), u32>,
+    /// Slots máximos por cadena de acarreo; 0 = solo LUT4.
+    carry: usize,
+    /// Bloques DSP disponibles; 0 = los productos se hacen con puertas.
+    dsp: usize,
+    /// Productos asignados a un DSP.
+    pub muls: Vec<LMul>,
+    /// Puertas que ocuparían los de `muls`.
+    deferred: usize,
+    /// Productos construidos con puertas porque sus factores no caben en un DSP.
+    pub wide_muls: usize,
     wire_info: HashMap<u32, (String, Loc)>,
 }
 
 impl LogicNet {
     pub fn new() -> Self {
-        LogicNet { nodes: vec![Node::Const], strash: HashMap::new(), wire_info: HashMap::new() }
+        LogicNet { nodes: vec![Node::Const], ..Default::default() }
+    }
+    /// Red vacía con los mismos recursos dedicados.
+    fn like(other: &LogicNet) -> Self {
+        LogicNet { carry: other.carry, dsp: other.dsp, ..LogicNet::new() }
     }
     pub fn len(&self) -> usize {
         self.nodes.len()
@@ -273,14 +306,6 @@ impl LogicNet {
         }
         v[0]
     }
-    /// Sumador completo: `(suma, acarreo)`. Se mapea en 2 LUT4 (suma/resta incluida si `b` es `b ^ sub`).
-    pub fn full_adder(&mut self, a: Lit, b: Lit, c: Lit) -> (Lit, Lit) {
-        let p = self.xor(a, b);
-        let sum = self.xor(p, c);
-        let g = self.and(a, b);
-        let t = self.and(p, c);
-        (sum, self.or(g, t))
-    }
 }
 
 enum Absorb {
@@ -375,6 +400,8 @@ pub struct ResolveReport {
     pub removed_regs: Vec<String>,
     /// Memorias eliminadas porque nadie lee su contenido.
     pub removed_mems: Vec<String>,
+    /// Productos `(bits de a, bits de b)` que podrían ir en un DSP pero no caben en los del chip.
+    pub spilled_muls: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -383,6 +410,7 @@ enum Owner {
     Reg(usize),
     Latch(usize),
     Mem { mem: usize, port: usize },
+    Mul(usize),
 }
 
 struct Translator<'a> {
@@ -393,6 +421,8 @@ struct Translator<'a> {
     map: Vec<Lit>,
     owner: HashMap<u32, Owner>,
     subst: &'a HashMap<u32, Lit>,
+    /// Nodos de acarreo que se traducen a puertas.
+    unfold: &'a HashSet<u32>,
     mems: &'a [LMem],
     undriven: Vec<(String, Loc)>,
     /// Propietarios alcanzados, en orden de descubrimiento.
@@ -408,16 +438,22 @@ impl Translator<'_> {
         }
         match self.old.nodes[n as usize] {
             Node::Const | Node::Wire(None) => {}
-            Node::Input => {
-                if let Some(Owner::Mem { mem, port }) = self.owner.get(&n) {
+            Node::Input => match self.owner.get(&n) {
+                Some(Owner::Mem { mem, port }) => {
                     let r = &self.mems[*mem].reads[*port];
                     if r.clk.is_none() {
                         out.extend(r.addr.iter().map(|l| l.node()));
                     }
                 }
-            }
-            Node::And(a, b) => out.extend([a.node(), b.node()]),
-            Node::Wire(Some(d)) => out.push(d.node()),
+                Some(Owner::Mul(i)) => {
+                    let m = &self.old.muls[*i];
+                    if m.clk.is_none() {
+                        out.extend(m.a.bits.iter().chain(&m.b.bits).map(|l| l.node()));
+                    }
+                }
+                _ => {}
+            },
+            _ => out.extend(self.old.operands(n).into_iter().flatten().map(|l| l.node())),
         }
     }
     fn lit(&self, l: Lit) -> Lit {
@@ -459,6 +495,22 @@ impl Translator<'_> {
                             Node::And(a, b) => {
                                 let (a, b) = (self.lit(a), self.lit(b));
                                 self.new.and(a, b)
+                            }
+                            Node::Carry { p, di, ci } => {
+                                let (p, di, ci) = (self.lit(p), self.lit(di), self.lit(ci));
+                                if self.unfold.contains(&n) {
+                                    self.new.mux(p, ci, di)
+                                } else {
+                                    self.new.carry(p, di, ci)
+                                }
+                            }
+                            Node::Sum { p, ci } => {
+                                let (p, ci) = (self.lit(p), self.lit(ci));
+                                if self.unfold.contains(&n) {
+                                    self.new.xor(p, ci)
+                                } else {
+                                    self.new.sum(p, ci)
+                                }
                             }
                             Node::Wire(Some(d)) => self.lit(d),
                             Node::Wire(None) => {
@@ -524,6 +576,14 @@ impl Translator<'_> {
                             (Some(a), Some(b)) => self.new.and_lookup(a, b),
                             _ => None,
                         },
+                        Node::Carry { p, di, ci } => match (get(p), get(di), get(ci)) {
+                            (Some(p), Some(di), Some(ci)) => self.new.carry_lookup(p, di, ci),
+                            _ => None,
+                        },
+                        Node::Sum { p, ci } => match (get(p), get(ci)) {
+                            (Some(p), Some(ci)) => self.new.sum_lookup(p, ci),
+                            _ => None,
+                        },
                         Node::Wire(Some(d)) => get(d),
                         Node::Wire(None) => Some(Lit::FALSE),
                         Node::Input => None,
@@ -550,24 +610,24 @@ impl LogicDesign {
         let all_regs: Vec<String> = self.regs.iter().map(|r| r.name.clone()).collect();
         let all_mems: Vec<String> = self.mems.iter().map(|m| m.name.clone()).collect();
         let mut subst = HashMap::new();
+        let keep = HashSet::new();
         // Primera pasada con todo el diseño como raíz: también delata bucles en lógica sin usar.
-        let mut cur = self.pass(&subst, true)?.0;
-        let undriven = self.pass(&subst, false)?.1;
-        // Las constantes se propagan antes de podar para que los bits fijos de un registro (p. ej.
-        // `pc[1:0]`) se conozcan aunque nadie los lea. Los topes evitan patologías cuadráticas.
-        let mut work = 0;
-        for _ in 0..24 {
+        let mut cur = self.pass(&subst, &keep, true)?.0;
+        let undriven = self.pass(&subst, &keep, false)?.1;
+        cur = cur.simplify()?;
+        let mut spilled_muls = Vec::new();
+        if !cur.net.muls.is_empty() {
             subst.clear();
-            cur.find_redundant(&mut subst);
-            work += cur.net.len();
-            if subst.is_empty() || work > 3_000_000 {
-                break;
+            spilled_muls = cur.assign_dsps(&mut subst);
+            if !subst.is_empty() {
+                cur = cur.pass(&subst, &keep, true)?.0.simplify()?;
             }
-            cur = cur.pass(&subst, true)?.0;
         }
-        subst.clear();
-        cur = cur.pass(&subst, false)?.0;
-        let absorbed = cur.absorb_read_registers();
+        if cur.net.max_carry() > 0 {
+            cur = cur.settle_carries()?;
+        }
+        let mut absorbed = cur.absorb_read_registers();
+        absorbed.extend(cur.absorb_product_registers());
         let live: HashSet<&str> =
             cur.regs.iter().map(|r| r.name.as_str()).chain(absorbed.iter().map(String::as_str)).collect();
         let live_mems: HashSet<&str> = cur.mems.iter().map(|m| m.name.as_str()).collect();
@@ -575,8 +635,45 @@ impl LogicDesign {
             undriven,
             removed_regs: all_regs.into_iter().filter(|n| !live.contains(n.as_str())).collect(),
             removed_mems: all_mems.into_iter().filter(|n| !live_mems.contains(n.as_str())).collect(),
+            spilled_muls,
         };
         Ok((cur, report))
+    }
+
+    /// Propaga constantes y duplicados hasta el punto fijo y poda lo que ninguna salida usa.
+    fn simplify(mut self) -> Result<LogicDesign, CombLoop> {
+        let keep = HashSet::new();
+        let mut subst = HashMap::new();
+        // Las constantes se propagan antes de podar para que los bits fijos de un registro (p. ej.
+        // `pc[1:0]`) se conozcan aunque nadie los lea. Los topes evitan patologías cuadráticas.
+        let mut work = 0;
+        for _ in 0..24 {
+            subst.clear();
+            self.find_redundant(&mut subst);
+            self.simplify_muls(&mut subst);
+            work += self.net.len();
+            if subst.is_empty() || work > 3_000_000 {
+                break;
+            }
+            self = self.pass(&subst, &keep, true)?.0;
+        }
+        subst.clear();
+        Ok(self.pass(&subst, &keep, false)?.0)
+    }
+
+    /// Aprovecha las XOR dedicadas y devuelve a puertas las cadenas que no compensan.
+    fn settle_carries(mut self) -> Result<LogicDesign, CombLoop> {
+        let mut subst = HashMap::new();
+        self.find_gate_sums(&mut subst);
+        // Deshacer una cadena puede acortar otra: se repite hasta que todas compensen.
+        loop {
+            let unfold = self.unprofitable_carries();
+            if subst.is_empty() && unfold.is_empty() {
+                return Ok(self);
+            }
+            self = self.pass(&subst, &unfold, false)?.0;
+            subst.clear();
+        }
     }
 
     fn owners(&self) -> HashMap<u32, Owner> {
@@ -593,21 +690,30 @@ impl LogicDesign {
                 o.extend(r.data.iter().map(|b| (b.node(), Owner::Mem { mem: m, port: p })));
             }
         }
+        for (i, m) in self.net.muls.iter().enumerate() {
+            o.extend(m.p.iter().map(|b| (b.node(), Owner::Mul(i))));
+        }
         o
     }
 
     /// Reconstruye el diseño aplicando sustituciones. Con `keep_all` conserva todos los registros,
-    /// latches y memorias; sin él, solo lo que alcanza alguna salida.
+    /// latches, memorias y productos; sin él, solo lo que alcanza alguna salida.
     #[allow(clippy::type_complexity)]
-    fn pass(&self, subst: &HashMap<u32, Lit>, keep_all: bool) -> Result<(LogicDesign, Vec<(String, Loc)>), CombLoop> {
+    fn pass(
+        &self,
+        subst: &HashMap<u32, Lit>,
+        unfold: &HashSet<u32>,
+        keep_all: bool,
+    ) -> Result<(LogicDesign, Vec<(String, Loc)>), CombLoop> {
         let n = self.net.len();
         let mut t = Translator {
             old: &self.net,
-            new: LogicNet::new(),
+            new: LogicNet::like(&self.net),
             state: vec![0; n],
             map: vec![Lit::FALSE; n],
             owner: self.owners(),
             subst,
+            unfold,
             mems: &self.mems,
             undriven: Vec::new(),
             reached: Vec::new(),
@@ -632,11 +738,13 @@ impl LogicDesign {
                 let ports = (0..m.reads.len()).filter(|&p| m.reads[p].data.iter().any(kept));
                 t.reached.extend(ports.map(|port| Owner::Mem { mem, port }));
             }
+            t.reached.extend((0..self.net.muls.len()).filter(|&i| self.net.muls[i].p.iter().any(kept)).map(Owner::Mul));
         }
         let mut reg_live = vec![false; self.regs.len()];
         let mut latch_live = vec![false; self.latches.len()];
         let mut read_live: Vec<Vec<bool>> = self.mems.iter().map(|m| vec![false; m.reads.len()]).collect();
         let mut mem_live = vec![false; self.mems.len()];
+        let mut mul_live = vec![false; self.net.muls.len()];
         let mut head = 0;
         while head < t.reached.len() {
             let o = t.reached[head];
@@ -673,6 +781,14 @@ impl LogicDesign {
                             for &a in w.addr.iter().chain(&w.data).chain([&w.clk, &w.en]) {
                                 t.translate(a)?;
                             }
+                        }
+                    }
+                }
+                Owner::Mul(i) => {
+                    if !std::mem::replace(&mut mul_live[i], true) {
+                        let m = &self.net.muls[i];
+                        for &l in m.a.bits.iter().chain(&m.b.bits).chain(&m.clk).chain(&m.rst).chain(&m.p) {
+                            t.translate(l)?;
                         }
                     }
                 }
@@ -726,6 +842,22 @@ impl LogicDesign {
                     .filter(|w| w.en != Lit::FALSE),
             });
         }
+        let factor = |f: &Factor| Factor { bits: tr(&f.bits), signed: f.signed };
+        let muls = self
+            .net
+            .muls
+            .iter()
+            .zip(&mul_live)
+            .filter(|(_, &l)| l)
+            .map(|(m, _)| LMul {
+                a: factor(&m.a),
+                b: factor(&m.b),
+                p: tr(&m.p),
+                clk: m.clk.map(|c| t.lit(c)),
+                rst: m.rst.map(|r| t.lit(r)),
+            })
+            .collect();
+        t.new.muls = muls;
         let mut memo = HashMap::new();
         let mut probes = Vec::new();
         for (name, bits) in &self.probes {
@@ -761,6 +893,13 @@ impl LogicDesign {
                 None => {
                     seen.insert(key, r.q);
                 }
+            }
+        }
+        let mut products = HashMap::new();
+        for m in &self.net.muls {
+            let first: &LMul = products.entry((&m.a, &m.b, m.clk, m.rst)).or_insert(m);
+            if !std::ptr::eq(first, m) {
+                subst.extend(m.p.iter().zip(&first.p).map(|(l, &p)| (l.node(), p)));
             }
         }
         for m in &self.mems {
@@ -813,18 +952,39 @@ impl LogicDesign {
                 f(w.en);
             }
         }
+        for m in &self.net.muls {
+            m.a.bits.iter().chain(&m.b.bits).chain(&m.clk).chain(&m.rst).for_each(|&l| f(l));
+        }
+    }
+
+    /// Consumidores de cada nodo, entre puertas y sumideros.
+    fn fanout(&self) -> HashMap<u32, u32> {
+        let mut fanout: HashMap<u32, u32> = HashMap::new();
+        for n in 0..self.net.len() as u32 {
+            for l in self.net.operands(n).into_iter().flatten() {
+                *fanout.entry(l.node()).or_default() += 1;
+            }
+        }
+        self.for_each_root(|l| *fanout.entry(l.node()).or_default() += 1);
+        fanout
+    }
+    /// Elimina los registros marcados y devuelve sus nombres.
+    fn remove_regs(&mut self, remove: &[bool]) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut i = 0;
+        self.regs.retain(|r| {
+            i += 1;
+            if remove[i - 1] {
+                names.push(r.name.clone());
+            }
+            !remove[i - 1]
+        });
+        names
     }
 
     /// `always @(posedge clk) q <= mem[a];` → usa el registro de salida interno de la BRAM.
     fn absorb_read_registers(&mut self) -> Vec<String> {
-        let mut fanout: HashMap<u32, u32> = HashMap::new();
-        for i in 0..self.net.len() {
-            if let Node::And(a, b) = self.net.node(i as u32) {
-                *fanout.entry(a.node()).or_default() += 1;
-                *fanout.entry(b.node()).or_default() += 1;
-            }
-        }
-        self.for_each_root(|l| *fanout.entry(l.node()).or_default() += 1);
+        let fanout = self.fanout();
         let by_d: HashMap<Lit, usize> = self.regs.iter().enumerate().map(|(i, r)| (r.d, i)).collect();
         let mut remove = vec![false; self.regs.len()];
         for m in &mut self.mems {
@@ -862,15 +1022,6 @@ impl LogicDesign {
                 }
             }
         }
-        let mut names = Vec::new();
-        let mut i = 0;
-        self.regs.retain(|r| {
-            i += 1;
-            if remove[i - 1] {
-                names.push(r.name.clone());
-            }
-            !remove[i - 1]
-        });
-        names
+        self.remove_regs(&remove)
     }
 }

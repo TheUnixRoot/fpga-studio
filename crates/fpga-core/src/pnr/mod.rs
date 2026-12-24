@@ -13,7 +13,7 @@ mod tests;
 
 use crate::device::{devices, Device, BRAM_ROWS};
 use crate::error::{Diagnostic, Loc, Stage};
-use crate::netlist::{Driver, NetId, Netlist, PortDir, NET1};
+use crate::netlist::{Driver, Dsp, NetId, Netlist, PortDir, NET1};
 use crate::sta::TimingGraph;
 use serde::Serialize;
 use std::fmt;
@@ -24,7 +24,7 @@ pub type Segment = ((u16, u16), (u16, u16));
 /// Uso de un tipo de recurso.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResourceUsage {
-    /// `LUT4`, `DFF`, `BRAM` o `IO`.
+    /// `LUT4`, `DFF`, `BRAM`, `IO` o `DSP`.
     pub kind: &'static str,
     pub used: usize,
     pub available: usize,
@@ -32,11 +32,13 @@ pub struct ResourceUsage {
     pub overflow: bool,
 }
 
-/// Ocupación del chip, siempre en el orden `LUT4`, `DFF`, `BRAM`, `IO`.
+/// Ocupación del chip, siempre en el orden `LUT4`, `DFF`, `BRAM`, `IO`, `DSP`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Utilization {
     pub device: String,
     pub resources: Vec<ResourceUsage>,
+    /// Bloques DSP. Van aparte porque nunca desbordan: los productos que no caben se hacen con LUT4.
+    pub dsp: ResourceUsage,
 }
 
 /// El diseño necesita más recursos de los que tiene el chip.
@@ -44,7 +46,7 @@ pub struct Utilization {
 pub struct ResourceOverflow {
     /// Nombre visible del chip.
     pub device: String,
-    /// Los cuatro recursos, también los que sí caben.
+    /// Todos los recursos, también los que sí caben.
     pub resources: Vec<ResourceUsage>,
     /// Chip más pequeño del catálogo en el que cabe.
     pub suggestion: Option<String>,
@@ -60,6 +62,10 @@ pub enum PnrError {
         max_usage: u32,
         capacity: u32,
         iterations: u32,
+    },
+    /// Las cadenas de acarreo no caben en las columnas de CLB del chip; ver [`carry_fits`].
+    CarryColumns {
+        device: String,
     },
     /// La netlist incumple los invariantes de [`Netlist`].
     InvalidNetlist(String),
@@ -94,6 +100,12 @@ impl fmt::Display for PnrError {
                  {congested_channels} canales saturados (hasta {max_usage} nets en {capacity} pistas). \
                  Prueba con un chip mayor o reduce las conexiones del diseño"
             ),
+            PnrError::CarryColumns { device } => {
+                write!(
+                    f,
+                    "Las cadenas de acarreo no caben en las columnas de {device}: desactívalas o usa un chip mayor"
+                )
+            }
             PnrError::InvalidNetlist(m) => write!(f, "La netlist no es válida: {m}"),
         }
     }
@@ -106,6 +118,7 @@ impl PnrError {
         let code = match self {
             PnrError::Overflow(_) => "RESOURCE_OVERFLOW",
             PnrError::Unroutable { .. } => "UNROUTABLE",
+            PnrError::CarryColumns { .. } => "CARRY_COLUMNS",
             PnrError::InvalidNetlist(_) => "INVALID_NETLIST",
         };
         Diagnostic::error(Stage::Pnr, code, self.to_string(), Loc::default())
@@ -123,6 +136,14 @@ pub struct BelLoc {
 /// Bloque BRAM en `device.bram_sites[site]`; `(x, y)` es su *tile* superior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BramLoc {
+    pub site: usize,
+    pub x: u16,
+    pub y: u16,
+}
+
+/// Bloque DSP en `device.dsp_sites[site]`; `(x, y)` es su *tile* superior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DspLoc {
     pub site: usize,
     pub x: u16,
     pub y: u16,
@@ -184,6 +205,8 @@ pub struct PnrResult {
     pub dffs: Vec<BelLoc>,
     /// Paralelo a `Netlist::brams`.
     pub brams: Vec<BramLoc>,
+    /// Paralelo a `Netlist::dsps`.
+    pub dsps: Vec<DspLoc>,
     /// Un elemento por bit de puerto, en orden de puerto y bit.
     pub ios: Vec<IoLoc>,
     /// Un árbol por net con carga que usa el tejido general, en orden creciente de net.
@@ -237,6 +260,8 @@ impl PnrResult {
             Pin::Lut(i) => self.luts.get(i).map(|l| (l.x, l.y, l.slot)),
             Pin::Dff(i) => self.dffs.get(i).map(|l| (l.x, l.y, l.slot)),
             Pin::Bram { bram, row } => self.brams.get(bram).map(|l| (l.x, l.y + u16::from(row), 0)),
+            Pin::Dsp { dsp, row } => self.dsps.get(dsp).map(|l| (l.x, l.y + u16::from(row), 0)),
+            Pin::Carry { lut, .. } => self.luts.get(lut).map(|l| (l.x, l.y, l.slot)),
             Pin::Io(i) => self.ios.get(i).map(|l| (l.x, l.y, l.slot)),
         }
     }
@@ -252,6 +277,16 @@ pub(crate) enum Pin {
         bram: usize,
         row: u8,
     },
+    /// Los pines de un DSP se reparten entre sus cuatro filas.
+    Dsp {
+        dsp: usize,
+        row: u8,
+    },
+    /// Multiplexor de acarreo del slot de la LUT `lut`.
+    Carry {
+        chain: usize,
+        lut: usize,
+    },
     /// Índice en [`PnrResult::ios`].
     Io(usize),
 }
@@ -259,6 +294,14 @@ pub(crate) enum Pin {
 impl Pin {
     pub fn bram_addr(bram: usize, bit: usize) -> Pin {
         Pin::Bram { bram, row: (bit % BRAM_ROWS as usize) as u8 }
+    }
+    /// Bit `bit` de `a` seguido de `b`.
+    pub fn dsp_factor(d: &Dsp, dsp: usize, bit: usize) -> Pin {
+        let bit = bit.checked_sub(d.a.len()).unwrap_or(bit);
+        Pin::Dsp { dsp, row: (bit * BRAM_ROWS as usize / 18).min(BRAM_ROWS as usize - 1) as u8 }
+    }
+    fn dsp_product(dsp: usize, bit: usize) -> Pin {
+        Pin::Dsp { dsp, row: (bit * BRAM_ROWS as usize / 36).min(BRAM_ROWS as usize - 1) as u8 }
     }
     fn bram_data(bram: usize, bit: usize, width: usize) -> Pin {
         let rows = BRAM_ROWS as usize;
@@ -277,7 +320,8 @@ pub(crate) enum PinRole {
     Reset,
 }
 
-/// Recorre todos los pines sumidero (también los conectados a constantes) en orden determinista.
+/// Recorre todos los pines sumidero del tejido general (sin las conexiones fijas de las cadenas de acarreo;
+/// también los conectados a constantes) en orden determinista.
 pub(crate) fn for_each_pin(netlist: &Netlist, mut f: impl FnMut(NetId, Pin, PinRole)) {
     for (i, l) in netlist.luts.iter().enumerate() {
         l.used_inputs().for_each(|n| f(n, Pin::Lut(i), PinRole::Comb));
@@ -304,6 +348,22 @@ pub(crate) fn for_each_pin(netlist: &Netlist, mut f: impl FnMut(NetId, Pin, PinR
             w.addr.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_addr(i, k), PinRole::Setup));
             let width = w.data.len();
             w.data.iter().enumerate().for_each(|(k, &n)| f(n, Pin::bram_data(i, k, width), PinRole::Setup));
+        }
+    }
+    for (i, d) in netlist.dsps.iter().enumerate() {
+        let role = if d.clk.is_some() { PinRole::Setup } else { PinRole::Comb };
+        d.a.iter().chain(&d.b).enumerate().for_each(|(k, &n)| f(n, Pin::dsp_factor(d, i, k), role));
+        let control = Pin::Dsp { dsp: i, row: 0 };
+        d.clk.iter().for_each(|&n| f(n, control, PinRole::Clock));
+        d.rst.iter().for_each(|&n| f(n, control, PinRole::Reset));
+    }
+    for (chain, c) in netlist.carries.iter().enumerate() {
+        for (k, b) in c.bits.iter().enumerate() {
+            let pin = Pin::Carry { chain, lut: b.lut };
+            f(b.di, pin, PinRole::Comb);
+            if k == 0 {
+                f(c.ci, pin, PinRole::Comb);
+            }
         }
     }
     let mut io = 0;
@@ -343,6 +403,10 @@ impl PinMap {
             Driver::Dff(i) => Pin::Dff(i),
             Driver::Bram { bram, port, bit } => {
                 Pin::bram_data(bram, bit, netlist.brams[bram].read_ports[port].data.len())
+            }
+            Driver::Dsp { dsp, bit } => Pin::dsp_product(dsp, bit),
+            Driver::CarrySum { chain, bit } | Driver::CarryOut { chain, bit } => {
+                Pin::Carry { chain, lut: netlist.carries[chain].bits[bit].lut }
             }
         })
     }
@@ -398,6 +462,7 @@ pub fn utilization(netlist: &Netlist, device: &Device) -> Utilization {
             entry("BRAM", netlist.brams.len(), device.bram),
             entry("IO", netlist.io_count(), device.io),
         ],
+        dsp: entry("DSP", netlist.dsps.len(), device.dsp),
     }
 }
 
@@ -412,6 +477,11 @@ pub fn check_capacity(netlist: &Netlist, device: &Device) -> Result<Utilization,
     Err(ResourceOverflow { device: u.device, resources: u.resources, suggestion })
 }
 
+/// ¿Caben las cadenas de acarreo en las columnas de CLB? Puede fallar aunque haya LUT4 de sobra.
+pub fn carry_fits(netlist: &Netlist, device: &Device) -> bool {
+    place::stack_chains(netlist, device).is_some()
+}
+
 /// Empaqueta, emplaza y ruta la netlist en `device`.
 pub fn place_and_route(netlist: &Netlist, device: &Device) -> Result<PnrResult, PnrError> {
     let utilization = check_capacity(netlist, device).map_err(PnrError::Overflow)?;
@@ -420,12 +490,16 @@ pub fn place_and_route(netlist: &Netlist, device: &Device) -> Result<PnrResult, 
     let phys = PhysNets::build(netlist, &drivers);
 
     let packed = pack::pack(netlist, &drivers, device.lut4);
-    let placement = place::place(netlist, device, &packed, &phys, &graph);
+    let Some(stack) = place::stack_chains(netlist, device) else {
+        return Err(PnrError::CarryColumns { device: device.name.to_string() });
+    };
+    let placement = place::place(netlist, device, &packed, &phys, &graph, &stack);
     let mut result = PnrResult {
         device: device.id.to_string(),
         luts: placement.luts,
         dffs: placement.dffs,
         brams: placement.brams,
+        dsps: placement.dsps,
         ios: placement.ios,
         routes: Vec::new(),
         global_nets: phys.global,

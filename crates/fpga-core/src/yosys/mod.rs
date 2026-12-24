@@ -13,6 +13,7 @@
 //!   el menos significativo primero.
 
 mod cells;
+mod dsp;
 mod json;
 mod latch;
 mod memory;
@@ -23,6 +24,7 @@ use crate::design::limits;
 use crate::error::{translate_serde, DResult, Diagnostic, Loc, Stage};
 use crate::logic::{LPort, Lit, LogicDesign};
 use crate::netlist::PortDir;
+use crate::synth::{multiplier_notes, SynthOptions};
 use json::{Bit, Cell, Dir, Module, Root};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -201,7 +203,8 @@ struct Builder<'a> {
 impl<'a> Builder<'a> {
     /// Comprueba que caben `extra` nodos lógicos más.
     fn reserve(&self, extra: usize) -> R<()> {
-        if self.d.net.len().saturating_add(extra) > limits::MAX_LOGIC_NODES {
+        if self.d.net.len().saturating_add(self.d.net.deferred_nodes()).saturating_add(extra) > limits::MAX_LOGIC_NODES
+        {
             return too_large("el diseño genera demasiada lógica; no cabe en ninguno de los chips");
         }
         Ok(())
@@ -561,6 +564,15 @@ fn find_top(modules: &[(String, Module)], top: Option<&str>) -> Result<usize, Di
 ///
 /// Devuelve el diseño lógico ya resuelto y los avisos, o la lista de errores.
 pub fn import_yosys(json: &str, top: Option<&str>) -> DResult<(LogicDesign, Vec<Diagnostic>)> {
+    import_yosys_with(json, top, &SynthOptions::default())
+}
+
+/// Como [`import_yosys`], aprovechando los recursos dedicados de `options`.
+pub fn import_yosys_with(
+    json: &str,
+    top: Option<&str>,
+    options: &SynthOptions,
+) -> DResult<(LogicDesign, Vec<Diagnostic>)> {
     let root = parse(json).map_err(|e| vec![e])?;
     let modules = &root.modules.0;
     let top = find_top(modules, top).map_err(|e| vec![e])?;
@@ -568,7 +580,7 @@ pub fn import_yosys(json: &str, top: Option<&str>) -> DResult<(LogicDesign, Vec<
         modules,
         by_name: modules.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect(),
         infos: modules.iter().map(|_| None).collect(),
-        d: LogicDesign::new(clip(&modules[top].0, MAX_NAME)),
+        d: LogicDesign { net: options.new_net(), ..LogicDesign::new(clip(&modules[top].0, MAX_NAME)) },
         wires: Vec::new(),
         wire_of: HashMap::new(),
         queue: VecDeque::new(),
@@ -598,11 +610,13 @@ pub fn import_yosys(json: &str, top: Option<&str>) -> DResult<(LogicDesign, Vec<
         }
     }
     drop((wires, wire_of));
+    let wide_muls = d.net.wide_muls;
     let (d, report) = d.resolve().map_err(|c| {
         let path = list(c.wires.iter().map(|(n, _)| n.as_str()));
         vec![error("COMB_LOOP", format!("bucle combinacional a través de {path}"))]
     })?;
     let mut diags = Vec::new();
+    diags.extend(multiplier_notes(&report, wide_muls));
     if !ignored.is_empty() {
         let kinds = list(ignored.keys().copied());
         diags.push(warning("IGNORED_CELL", format!("se ignoran las celdas de verificación o simulación: {kinds}")));

@@ -15,9 +15,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use fpga_core::error::translate_serde;
 use fpga_core::error::Diagnostic;
-use fpga_core::flow::{self, CompileRequest, FlowError, SourceKind};
+use fpga_core::flow::{self, CompileRequest, FlowError, FlowOptions, SourceKind};
 use fpga_core::workbench::Workbench;
-use fpga_core::{device, examples, softcore_asm};
+use fpga_core::{device, examples, softcore_asm, sta};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -223,6 +223,12 @@ struct SynthReq {
     device_id: String,
     top: Option<String>,
     session: Option<String>,
+    /// Usar los bloques DSP del chip (por defecto, sí).
+    use_dsp: Option<bool>,
+    /// Usar las cadenas de acarreo (por defecto, sí).
+    use_carry_chains: Option<bool>,
+    /// Reloj objetivo, 50 MHz por defecto.
+    target_freq_mhz: Option<f64>,
     /// Texto del cliente que se devuelve en el informe, para que sepa de qué fuente salió.
     tag: Option<String>,
 }
@@ -237,6 +243,13 @@ async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq
         Some("yosys") => SourceKind::Yosys,
         Some(k) => return Err(ApiError::bad(format!("Tipo de fuente desconocido: '{}'", view::clip(k, 40)))),
     };
+    let defaults = FlowOptions::default();
+    let options = FlowOptions {
+        use_dsp: req.use_dsp.unwrap_or(defaults.use_dsp),
+        use_carry_chains: req.use_carry_chains.unwrap_or(defaults.use_carry_chains),
+        target_freq_mhz: req.target_freq_mhz.unwrap_or(defaults.target_freq_mhz),
+    };
+    sta::check_target(options.target_freq_mhz).map_err(ApiError::bad)?;
     let tag = req.tag.as_deref().map(|t| view::clip(t, 64));
     let (st2, design) = (st.clone(), st.sessions.ticket());
     let job = move || {
@@ -244,7 +257,7 @@ async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq
         let started = Instant::now();
         let top = req.top.as_deref().filter(|t| !t.is_empty());
         let mut compiled =
-            flow::compile(CompileRequest { source: &req.source, kind, pcf: &req.pcf, device: dev, top })?;
+            flow::compile_with(CompileRequest { source: &req.source, kind, pcf: &req.pcf, device: dev, top }, options)?;
         // El RTL ya no hace falta y puede ser mucho mayor que la netlist.
         compiled.design = None;
         let mut report = view::report(&compiled);
