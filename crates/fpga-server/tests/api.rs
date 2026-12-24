@@ -205,6 +205,41 @@ async fn programs_run_on_the_synthesized_cpus() {
     }
 }
 
+/// Ni un programa vacío borra la memoria ni una palabra demasiado ancha se recorta en silencio.
+#[tokio::test]
+async fn bram_load_never_loses_data() {
+    let app = fpga_server::api::router();
+    let (s, v) = synth(&app, "04_bram_counter_rom", "tiny256").await;
+    assert_eq!((s, &v["memories"][0]["width"]), (StatusCode::OK, &json!(16)), "{v}");
+    let contents = || async { get(&app, "/api/sim/state?bram=tabla").await.1["memory"]["words"].clone() };
+    let before = contents().await;
+    assert_ne!(before[1], json!("0000"));
+
+    let load =
+        |source: &str| post(&app, "/api/bram/load", json!({ "memory": "tabla", "mode": "hex", "source": source }));
+    for empty in ["", " \n\n", "// una palabra por línea\n# nada\n"] {
+        let (s, v) = load(empty).await;
+        assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_EMPTY"]), "{v}");
+        assert!(v["error"].as_str().is_some_and(|e| e.contains("vacío")), "{v}");
+    }
+    let (s, v) = load("0001 FFFF\n// tres\n0002 0x2008000A\n10000").await;
+    assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_WIDTH"; 2]), "{v}");
+    let places: Vec<_> = (0..2).map(|i| (&v["diagnostics"][i]["line"], &v["diagnostics"][i]["col"])).collect();
+    assert_eq!(places, [(&json!(3), &json!(6)), (&json!(4), &json!(1))]);
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("0x2008000A") && e.contains("16 bits")), "{v}");
+    assert_eq!(contents().await, before);
+
+    // Lo que cabe se carga y se devuelve con el ancho de la memoria.
+    let (s, v) = load("0x0000FFFF a").await;
+    assert_eq!((s, &v["words"][0]["hex"], &v["words"][1]["hex"]), (StatusCode::OK, &json!("ffff"), &json!("000a")));
+    assert_eq!(contents().await[1], json!("000a"));
+
+    // En ensamblador, un fichero con solo comentarios tampoco es un programa.
+    assert_eq!(synth(&app, "05_mini_mips32", "edu1k").await.0, StatusCode::OK);
+    let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": "mips", "source": "# fin\n" })).await;
+    assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_EMPTY"]), "{v}");
+}
+
 #[tokio::test]
 async fn inputs_step_and_vcd() {
     let app = fpga_server::api::router();

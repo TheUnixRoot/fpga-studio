@@ -243,15 +243,15 @@ fn memory_view(w: &Workbench, name: &str) -> Option<Value> {
     Some(v)
 }
 
-/// Listado de un programa ensamblado.
-pub fn program(isa: Option<Isa>, p: &Program) -> Vec<Value> {
+/// Listado de un programa cargado en una memoria de `width` bits.
+pub fn program(isa: Option<Isa>, p: &Program, width: u32) -> Vec<Value> {
     p.words
         .iter()
         .enumerate()
         .map(|(i, &word)| {
             let addr = i as u32 * 4;
             json!({
-                "addr": addr, "hex": hex(word as u64, 32), "line": p.lines.get(i),
+                "addr": addr, "hex": hex(word as u64, width), "line": p.lines.get(i),
                 "asm": isa.map(|isa| disassemble(isa, word, addr)),
             })
         })

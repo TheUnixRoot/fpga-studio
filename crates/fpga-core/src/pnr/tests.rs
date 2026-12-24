@@ -163,7 +163,7 @@ fn overflow_is_explained_and_suggests_a_chip() {
     g.output("y", &x[..1]);
     let e = check_capacity(&g.nl, dev("lab4k")).expect_err("no cabe");
     assert_eq!(e.suggestion, None);
-    assert!(e.to_string().contains("IO 201/128 (157 %)"), "{e}");
+    assert!(e.to_string().contains("E/S 201/128 (157 %)"), "{e}");
     assert!(utilization(&g.nl, dev("lab4k")).resources[3].overflow);
 }
 

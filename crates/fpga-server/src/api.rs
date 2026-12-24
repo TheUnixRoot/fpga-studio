@@ -317,16 +317,24 @@ async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> A
                 req.memory
             )));
         }
+        if width > 32 {
+            return Err(ApiError::bad(format!(
+                "La memoria '{}' es de {width} bits: desde aquí solo se pueden cargar las de hasta 32 bits. Dale \
+                 contenido en el Verilog, con un bloque initial",
+                req.memory
+            )));
+        }
         let program = match isa {
             Some(isa) => softcore_asm::assemble(isa, &req.source, depth as usize),
             None => softcore_asm::parse_hex(&req.source, depth as usize),
         }
-        .map_err(|d| ApiError::diagnostics("El programa no se ha podido ensamblar", &d))?;
+        .and_then(|p| p.check_loadable(width).map(|()| p))
+        .map_err(|d| ApiError::diagnostics("El programa no se ha podido cargar", &d))?;
         bench.load_program(&req.memory, &program.words).map_err(|e| ApiError::bad(e.to_string()))?;
         Encoded::new(&json!({
             "ok": true,
             "memory": req.memory,
-            "words": view::program(isa, &program),
+            "words": view::program(isa, &program, width),
             "state": req.view.state(&bench),
         }))
     };
