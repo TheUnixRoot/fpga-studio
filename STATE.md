@@ -9,8 +9,8 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H3 · Placa, soft-cores, ensamblador, ejemplos
 - [x] H4 · Servidor axum + API + CLI
 - [x] H5 · Interfaz web
-- [ ] H6 · Docker, Windows, CI
-- [ ] H7 · Revisión adversarial, verificación, README, DONE.flag
+- [x] H6 · Docker, Windows, CI
+- [x] H7 · Revisión adversarial, verificación, README, DONE.flag
 
 ## Decisiones técnicas
 1. **IR en capas**: `verilog` → `design::Design` (RTL elaborado, jerarquía plana, anchos explícitos) →
