@@ -2,8 +2,8 @@
 name = "fpga-server"
 description = "Servidor web embebido y CLI de fpga-studio"
 version.workspace = true
+publish = false
 edition.workspace = true
-license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
