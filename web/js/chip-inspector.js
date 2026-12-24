@@ -27,10 +27,20 @@ export function inspect(root, model, at) {
   function content() {
     if (!at) return [h('p', { class: 'muted hint' }, 'Pulsa un bloque del chip para ver sus LUT, registros, conexiones y valores en vivo.')];
     const { x, y } = at;
+    const nets = model.netsOf(at);
+    const key = [[nets.inputs, 'sel-in', 'Llega aquí'], [nets.outputs, 'sel', 'Sale de aquí']]
+      .filter(([list]) => list.length > 0)
+      .map(([, cls, text]) => h('span', { class: 'key' }, h('i', { class: `mark ${cls}` }), text));
     const t = model.at(x, y);
     const kind = model.kind(x, y);
     const names = { clb: 'CLB', bram: 'Bloque BRAM', io: 'Pads de E/S' };
-    const head = (extra) => h('header', { class: 'inspect-head' }, h('h3', {}, `${names[kind]} (${x}, ${y})`), h('span', { class: 'muted' }, extra));
+    const head = (extra) =>
+      h(
+        'header',
+        { class: 'inspect-head' },
+        h('h3', {}, `${names[kind]} (${x}, ${y})`), h('span', { class: 'muted' }, extra),
+        key.length > 0 && h('div', { class: 'keys', title: 'Colores de los cables resaltados en el chip' }, key),
+      );
     if (kind === 'io') return t.ios.length ? [head(''), ...t.ios.map(pad)] : [head('sin usar')];
     if (kind === 'bram') return t.bram === null ? [head('sin usar')] : [head(''), memory(model.plan.brams[t.bram])];
     if (!t.luts.length && !t.dffs.length) return [head('sin usar')];

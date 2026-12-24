@@ -9,15 +9,34 @@ const EDGE = 0.07;
 const BODY = 0.62;
 const CHANNEL = 0.88;
 const LANES = 9;
-const DETAIL = 17;
+/** Píxeles por tile a partir de los que se distinguen las cuatro celdas de un CLB. */
+export const DETAIL = 17;
+/** Ídem para que quepan los nombres de las LUT. */
+const NAMES = 90;
+const [LABEL_MIN, LABEL_MAX] = [9, 11];
 
 export const OCCUPANCY = ['#171d26', '#1f3350', '#2a4d7d', '#3a6fb3', '#5b9ae8'];
 export const CONGESTION = ['#33291a', '#5f4819', '#91691d', '#c69129', '#ffd27a'];
 const CRITICAL = '#ff3b3b';
 const ACCENT = '#3ec1d3';
+const ACTIVE = [216, 236, 255];
+/** Opacidad de una celda activa en reposo; el destello la lleva hasta 1. */
+const ACTIVE_REST = 0.55;
+/** Aclarado de las LUT usadas sobre el color de su CLB. */
+const SLOT_TINT = 0.17;
 
 const offset = (lane) => (((lane * 5) % LANES) / (LANES - 1) - 0.5) * 0.26;
 const mono = (px) => `${px}px "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const mix = (under, over, alpha) => under.map((c, i) => c + (over[i] - c) * alpha);
+const luminance = (colour) => {
+  const [r, g, b] = colour.map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** Negro o blanco, el que más contraste: siempre al menos 4,5:1. */
+const inkOn = (colour) => (luminance(colour) > 0.179 ? '#000000' : '#ffffff');
+const clip = (text, max) => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text);
 
 /** Centro del hueco `slot` (0..3) de un CLB. */
 const slotCentre = (x, y, slot) => [x + EDGE + BODY * (slot & 1 ? 0.75 : 0.25), y + EDGE + BODY * (slot & 2 ? 0.75 : 0.25)];
@@ -29,7 +48,20 @@ export class ChipPainter {
     const shared = new Set(pads.filter((p) => p.slot > 0).map((p) => model.key(p.x, p.y)));
     const used = new Map(model.plan.ios.map((io) => [io.pad, io]));
     this.pads = pads.map((p) => ({ ...p, io: used.get(p.index), ...this.padShape(p, shared.has(model.key(p.x, p.y))) }));
+    this.labelGap = this.closestLabels();
     this.badges = this.groupSteps();
+  }
+
+  /** Separación, en tiles, entre las dos etiquetas de pines más próximas de un mismo lado. */
+  closestLabels() {
+    const along = { top: [], bottom: [], left: [], right: [] };
+    for (const p of this.pads) if (p.io) along[p.side].push(p.side === 'top' || p.side === 'bottom' ? p.cx : p.cy);
+    const gaps = Object.values(along).flatMap((v) => v.sort((a, b) => a - b).slice(1).map((c, i) => c - v[i]));
+    return Math.min(1, ...gaps);
+  }
+
+  labelSize(k) {
+    return Math.max(LABEL_MIN, Math.min(LABEL_MAX, k * this.labelGap));
   }
 
   padShape(p, shared) {
@@ -108,12 +140,11 @@ export class ChipPainter {
         const t = model.at(x, y);
         this.rect(x + EDGE, y + EDGE, BODY, BODY, OCCUPANCY[t.luts.length], t.luts.length + t.dffs.length ? '#0a0e13' : '#28313c');
         if (k < DETAIL) continue;
-        for (const i of t.luts) this.slot(plan.luts[i], '#ffffff2b');
+        for (const i of t.luts) this.slot(plan.luts[i], `rgb(255 255 255 / ${SLOT_TINT})`);
         for (const i of t.dffs) {
           const [cx, cy] = slotCentre(x, y, plan.dffs[i].slot);
           this.rect(cx + 0.02, cy + 0.02, 0.1, 0.1, '#f0e2c0');
         }
-        if (k >= 90) this.slotNames(t);
       }
     }
     for (const s of device.bram_sites) {
@@ -125,24 +156,28 @@ export class ChipPainter {
     ctx.textAlign = 'left';
   }
 
-  slot({ x, y, slot }, fill) {
+  slot({ x, y, slot }, fill, stroke) {
     const [cx, cy] = slotCentre(x, y, slot);
-    this.rect(cx - 0.125, cy - 0.125, 0.25, 0.25, fill);
+    this.rect(cx - 0.125, cy - 0.125, 0.25, 0.25, fill, stroke);
   }
 
-  slotNames(t) {
-    const { ctx, view: { k } } = this;
-    const { luts } = this.model.plan;
-    ctx.font = mono(9);
-    ctx.fillStyle = '#e6edf3';
+  /** Nombre de cada LUT, sobre su celda ya coloreada según `active` (cadena de 0 y 1, o null) y `alpha`. */
+  slotNames(active, alpha) {
+    const { ctx, view: { k }, model: { plan } } = this;
+    const size = Math.min(12, k * 0.1);
+    const max = Math.floor((k * 0.25) / (size * 0.6));
+    ctx.font = mono(size);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const max = Math.floor((k * 0.3) / 5.4);
-    for (const i of t.luts) {
-      const [cx, cy] = slotCentre(luts[i].x, luts[i].y, luts[i].slot);
-      const name = luts[i].output;
-      ctx.fillText(name.length > max ? `${name.slice(0, max - 1)}…` : name, this.px(cx), this.py(cy));
-    }
+    plan.luts.forEach((l, i) => {
+      const [x, y] = slotCentre(l.x, l.y, l.slot).map((v, axis) => (axis ? this.py(v) : this.px(v)));
+      if (x < 0 || y < 0 || x > ctx.canvas.width || y > ctx.canvas.height) return;
+      const body = rgb(OCCUPANCY[this.model.at(l.x, l.y).luts.length]);
+      const cell = mix(body, [255, 255, 255], SLOT_TINT);
+      ctx.fillStyle = inkOn(active?.[i] === '1' ? mix(cell, ACTIVE, alpha) : cell);
+      // En la mitad superior de la celda: abajo a la derecha está la marca del DFF.
+      ctx.fillText(clip(l.output, max), x, y - k * 0.055);
+    });
   }
 
   bramLabel(site, name) {
@@ -157,22 +192,27 @@ export class ChipPainter {
     ctx.fillStyle = '#efeaff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(name.length > max ? `${name.slice(0, max - 1)}…` : name, 0, 0);
+    ctx.fillText(clip(name, max), 0, 0);
     ctx.restore();
   }
 
   drawPads() {
     const { ctx, view: { k } } = this;
     const { width, height } = this.model.device;
-    const size = labelSize(k);
+    const size = this.labelSize(k);
     ctx.font = mono(size);
     ctx.textBaseline = 'middle';
+    /** Última etiqueta escrita en cada lado: con el chip muy alejado se saltan las que se pisarían. */
+    const written = {};
     for (const p of this.pads) {
       this.rect(p.cx - p.w / 2, p.cy - p.h / 2, p.w, p.h, p.io ? (p.io.dir === 'input' ? '#8f9baa' : '#5d6978') : '#151b23', p.io ? null : '#2b343f');
       if (!p.io) continue;
       const text = padLabel(p.io);
       ctx.fillStyle = '#a5afbb';
       const vertical = p.side === 'top' || p.side === 'bottom';
+      const along = (vertical ? p.cx : p.cy) * k;
+      if (Math.abs(along - written[p.side]) < size * 0.85) continue;
+      written[p.side] = along;
       const near = p.side === 'top' || p.side === 'left';
       const [x, y] = vertical ? [p.cx, near ? -0.12 : height + 0.12] : [near ? -0.12 : width + 0.12, p.cy];
       ctx.save();
@@ -207,25 +247,28 @@ export class ChipPainter {
 
   drawOverlay(ctx, view, { activity, pulse, selection, hover, critical, focusStep, dash }) {
     this.begin(ctx, view);
-    if (activity) this.drawActivity(activity, pulse);
+    const alpha = ACTIVE_REST + (1 - ACTIVE_REST) * pulse;
+    if (activity) this.drawActivity(activity, alpha);
+    if (view.k >= NAMES) this.slotNames(activity?.luts, alpha);
     if (selection) this.drawSelection(selection);
-    if (critical) this.drawCritical(focusStep, dash);
+    if (critical) this.drawCritical(dash);
     if (hover) this.outline(hover, '#c9d4e0', 1);
     if (selection) this.outline(selection, '#ffffff', 2.5);
+    // Encima de los contornos, que si no taparían el número del paso elegido.
+    if (critical) this.drawSteps(focusStep);
   }
 
-  drawActivity({ luts, dffs, brams }, pulse) {
+  drawActivity({ luts, dffs, brams }, alpha) {
     const { plan } = this.model;
-    const alpha = Math.round(90 + 165 * pulse).toString(16).padStart(2, '0');
-    const fill = `#d8ecff${alpha}`;
+    const fill = `rgb(${ACTIVE.join(' ')} / ${alpha})`;
     const fine = this.view.k >= DETAIL;
     plan.luts.forEach((l, i) => {
       if (luts[i] !== '1') return;
-      if (fine) this.slot(l, fill);
+      if (fine) this.slot(l, fill, '#ffffff');
       else this.rect(l.x + EDGE + BODY / 4, l.y + EDGE + BODY / 4, BODY / 2, BODY / 2, fill);
     });
-    plan.dffs.forEach((d, i) => dffs[i] === '1' && fine && this.slot(d, fill));
-    plan.brams.forEach((b, i) => brams[i] === '1' && this.rect(b.x + EDGE, b.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, null, `#d9ccff${alpha}`, 2));
+    plan.dffs.forEach((d, i) => dffs[i] === '1' && fine && this.slot(d, fill, '#ffffff'));
+    plan.brams.forEach((b, i) => brams[i] === '1' && this.rect(b.x + EDGE, b.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, null, `rgb(217 204 255 / ${alpha})`, 2));
   }
 
   outline({ x, y }, colour, width) {
@@ -260,7 +303,7 @@ export class ChipPainter {
     }
   }
 
-  drawCritical(focus, dash) {
+  drawCritical(dash) {
     const { ctx, model: { steps, report }, view: { k } } = this;
     const at = (x, y) => [this.px(x + CHANNEL), this.py(y + CHANNEL)];
     ctx.save();
@@ -292,28 +335,32 @@ export class ChipPainter {
     ctx.restore();
 
     for (const g of this.badges) this.outline(g, CRITICAL, 1.5);
-    if (k < 13) return;
-    const size = Math.max(8, Math.min(11, k * 0.4));
+  }
+
+  /** Números de los pasos del camino crítico. El elegido siempre; de los demás, los que no se pisen. */
+  drawSteps(focus) {
+    const { ctx, view: { k } } = this;
+    const size = Math.max(9, Math.min(11, k * 0.4));
+    const height = size * 1.3;
     ctx.font = `600 ${mono(size)}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (const g of this.badges) {
+    const placed = [];
+    const focused = (g) => g.steps.includes(focus);
+    for (const g of [...this.badges].sort((a, b) => focused(b) - focused(a))) {
       let text = ranges(g.steps);
-      if (ctx.measureText(text).width + 6 > k * 1.05) text = String(g.steps[0]);
-      this.badge(g, text, g.steps.includes(focus), size);
+      if (ctx.measureText(text).width + 6 > k * 1.05) text = String(focused(g) ? focus : g.steps[0]);
+      const w = ctx.measureText(text).width + 6;
+      const [x, y] = [this.px(g.x + EDGE) - 4, this.py(g.y + EDGE) - 1 - height / 2];
+      if (placed.some((p) => x < p.x + p.w && p.x < x + w && Math.abs(y - p.y) < height)) continue;
+      placed.push({ x, y, w });
+      ctx.fillStyle = focused(g) ? '#ffffff' : CRITICAL;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, height, 2);
+      ctx.fill();
+      ctx.fillStyle = focused(g) ? '#a00000' : '#1c0000';
+      ctx.fillText(text, x + w / 2, y + height / 2 + 0.5);
     }
-  }
-
-  badge({ x, y }, text, focused, size) {
-    const { ctx } = this;
-    const w = ctx.measureText(text).width + 6;
-    const [cx, cy] = [this.px(x + EDGE) + w / 2 - 4, this.py(y + EDGE) - 1];
-    ctx.fillStyle = focused ? '#ffffff' : CRITICAL;
-    ctx.beginPath();
-    ctx.roundRect(cx - w / 2, cy - size * 0.65, w, size * 1.3, 2);
-    ctx.fill();
-    ctx.fillStyle = focused ? '#a00000' : '#1c0000';
-    ctx.fillText(text, cx, cy + 0.5);
   }
 
   /** Tile bajo un punto de la pantalla, o null. */
@@ -337,13 +384,12 @@ export class ChipPainter {
     const longest = Math.max(3, ...this.model.plan.ios.map((io) => padLabel(io).length));
     let k = 10;
     for (let i = 0; i < 4; i++) {
-      const margin = longest * labelSize(k) * 0.62 + 12;
+      const margin = longest * this.labelSize(k) * 0.62 + 12;
       k = Math.max(4, Math.min((w - 2 * margin) / width, (h - 2 * margin) / height, 80));
     }
     return { k, ox: (w - width * k) / 2, oy: (h - height * k) / 2 };
   }
 }
 
-const labelSize = (k) => Math.max(7, Math.min(11, k * 0.4));
 /** `SW[3]` → `SW3`, `SEG_VAL[3]` → `VAL3`: en el borde del chip no sobra espacio. */
 const padLabel = (io) => (io.pin ?? 'sin pin').replace('SEG_', '').replace(/[[\]]/g, '');
