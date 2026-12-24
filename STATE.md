@@ -12,6 +12,14 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H6 · Docker, Windows, CI
 - [x] H7 · Revisión adversarial, verificación, README, DONE.flag
 
+## Hitos v2.0 — Full Lab Edition
+- [ ] H8 · DSP, cadenas de acarreo, reloj objetivo/PLL, holgura setup/hold y CDC
+- [ ] H9 · Placa: pantalla VGA 64×64 y UART 8N1
+- [ ] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
+- [ ] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
+- [ ] H12 · Interfaz web v2
+- [ ] H13 · Revisión adversarial v2, verificación, README, DONE_V2.flag
+
 ## Decisiones técnicas
 1. **IR en capas**: `verilog` → `design::Design` (RTL elaborado, jerarquía plana, anchos explícitos) →
    `synth` (ejecución simbólica) → `logic::LogicDesign` (AIG a nivel de bit con cables diferidos) →
@@ -53,3 +61,14 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 17. **`/api/bram/load`** rechaza programas vacíos (`ASM_EMPTY`) y palabras más anchas que la memoria (`ASM_WIDTH`) sin
     tocar su contenido. Límite conocido: no se pueden cargar memorias de más de 32 bits de ancho.
 18. **Presupuesto de trabajo** único para todas las pasadas de `synth`; la cola de síntesis espera como mucho 60 s (503).
+
+## Decisiones técnicas v2
+19. **Compatibilidad**: las firmas de v1 (`flow::compile`, `synth::synthesize`, `sta::analyze`…) no cambian; las opciones
+    nuevas entran por funciones `*_with`. `synth::*` sin opciones sigue siendo «solo LUT4»; `flow::compile` usa los
+    valores por defecto de v2 (DSP y acarreo activados).
+20. **Acarreo como nodo del AIG**: `Node::Carry{p,di,ci}` (= `p ? ci : di`) y `Node::Sum{p,ci}`. Los crea
+    `LogicNet::full_adder` si `carry` está activado, así que suma, resta, comparación, división, producto en LUT e
+    importador de Yosys lo aprovechan sin código propio. `resolve` deshace las cadenas cortas y `techmap` extrae
+    `Netlist::carries`: cada bit ocupa la LUT4 que calcula su `p` (estilo CARRY4), en columna y hacia abajo.
+21. **DSP**: `LMul` en `LogicDesign`, igual que una memoria. `resolve` asigna los DSP del chip a los productos más caros y
+    convierte el resto en LUT4.
