@@ -331,10 +331,12 @@ async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> A
         .and_then(|p| p.check_loadable(width).map(|()| p))
         .map_err(|d| ApiError::diagnostics("El programa no se ha podido cargar", &d))?;
         bench.load_program(&req.memory, &program.words).map_err(|e| ApiError::bad(e.to_string()))?;
+        // El código máquina cargado en la memoria de programa de un procesador también se desensambla.
+        let core = bench.compiled().softcore.as_ref().filter(|s| s.imem == req.memory).map(|s| s.isa);
         Encoded::new(&json!({
             "ok": true,
             "memory": req.memory,
-            "words": view::program(isa, &program, width),
+            "words": view::program(isa.or(core), &program, width),
             "state": req.view.state(&bench),
         }))
     };

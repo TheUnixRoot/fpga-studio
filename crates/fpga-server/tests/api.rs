@@ -234,8 +234,12 @@ async fn bram_load_never_loses_data() {
     assert_eq!((s, &v["words"][0]["hex"], &v["words"][1]["hex"]), (StatusCode::OK, &json!("ffff"), &json!("000a")));
     assert_eq!(contents().await[1], json!("000a"));
 
-    // En ensamblador, un fichero con solo comentarios tampoco es un programa.
+    // El hexadecimal cargado en la memoria de un procesador vuelve desensamblado.
     assert_eq!(synth(&app, "05_mini_mips32", "edu1k").await.0, StatusCode::OK);
+    let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": "hex", "source": "08000000" })).await;
+    assert_eq!((s, &v["words"][0]["asm"]), (StatusCode::OK, &json!("j 0x00000000")), "{v}");
+
+    // En ensamblador, un fichero con solo comentarios tampoco es un programa.
     let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": "mips", "source": "# fin\n" })).await;
     assert_eq!((s, codes(&v)), (StatusCode::BAD_REQUEST, vec!["ASM_EMPTY"]), "{v}");
 }

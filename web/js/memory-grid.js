@@ -3,6 +3,11 @@
 import { h, icon, integer, setText } from './ui.js';
 
 const PAGE = 256;
+/** Anchura de un carácter de `.memory`, redondeada hacia arriba. */
+const DIGIT = 7.25;
+
+/** Dirección de una palabra: en bytes si es de 32 bits, como la ven los procesadores. */
+export const wordAddress = (index, width) => (index * (width === 32 ? 4 : 1)).toString(16).toUpperCase().padStart(3, '0');
 
 export class MemoryGrid {
   constructor() {
@@ -12,6 +17,8 @@ export class MemoryGrid {
     this.range = h('span', { class: 'mono' });
     this.pager = h('span', { class: 'pager', hidden: true }, turn('Página anterior', 'minus', -1), this.range, turn('Página siguiente', 'plus', 1));
     this.forget();
+    // Con otro ancho pueden caber más o menos palabras por fila.
+    new ResizeObserver(() => this.memory && this.arrange()).observe(this.node);
   }
 
   /** Olvida el contenido anterior: lo próximo que llegue no se considera un cambio. */
@@ -27,16 +34,23 @@ export class MemoryGrid {
     if (!same || cycle < this.cycle) this.changed = new Set();
     else if (cycle !== this.cycle) this.changed = new Set(memory.words.flatMap((w, i) => (w === this.memory.words[i] ? [] : [i])));
     this.memory = memory;
-    const layout = `${memory.name} ${memory.width} ${memory.depth} ${this.wordsPerRow()}`;
     this.cycle = cycle;
+    this.arrange();
+  }
+
+  arrange() {
+    const { name, width, depth } = this.memory;
+    const layout = `${name} ${width} ${depth} ${this.wordsPerRow()}`;
     if (layout !== this.layout) this.build(layout);
     this.fill();
   }
 
-  /** Ocho palabras por fila si caben; si no, cuatro. */
+  /** La mayor potencia de dos que cabe sin desplazarse en horizontal (ver los rellenos en program.css). */
   wordsPerRow() {
-    const digits = Math.ceil(this.memory.width / 4);
-    return this.node.clientWidth >= 8 * (digits * 7.3 + 10) + 70 ? 8 : 4;
+    const { width, depth } = this.memory;
+    const address = wordAddress(depth - 1, width).length;
+    const room = (this.node.clientWidth - 16 - address * DIGIT) / (Math.ceil(width / 4) * DIGIT + 7);
+    return [16, 8, 4, 2].find((n) => n <= room) ?? 1;
   }
 
   turn(by) {
@@ -52,13 +66,12 @@ export class MemoryGrid {
     const start = this.page * PAGE;
     const end = Math.min(depth, start + PAGE);
     const perRow = this.wordsPerRow();
-    const bytes = width === 32 ? 4 : 1;
     this.cells = [];
     const rows = [];
     for (let i = start; i < end; i += perRow) {
       const cells = Array.from({ length: Math.min(perRow, end - i) }, () => h('td'));
       this.cells.push(...cells);
-      rows.push(h('tr', {}, h('th', { scope: 'row' }, (i * bytes).toString(16).toUpperCase().padStart(3, '0')), cells));
+      rows.push(h('tr', {}, h('th', { scope: 'row' }, wordAddress(i, width)), cells));
     }
     this.body.replaceChildren(...rows);
     this.pager.hidden = depth <= PAGE;
