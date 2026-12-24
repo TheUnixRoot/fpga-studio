@@ -8,7 +8,7 @@
 //          ______            ____ ____     ____ __________
 //   línea        |__________|____X____X...X____|              8 bits de datos (primero el
 //           reposo  arranque  d0   d1       d7   parada        menos significativo), sin
-//                      ^       ^    ^        ^     ^           paridad y 1 de parada
+//                      ^       ^    ^       ^      ^           paridad y 1 de parada
 //
 //  Las flechas son las muestras del receptor: caen en el CENTRO de cada bit, donde la línea
 //  ya es estable aunque los relojes de los dos extremos difieran un poco (hasta un 3 %).
@@ -16,7 +16,8 @@
 //     UART_RX --> receptor --> a mayúsculas --> FIFO de 16 bytes --> transmisor --> UART_TX
 //
 //  La FIFO (un bloque BRAM) absorbe la diferencia de ritmo: los bytes pueden llegar pegados
-//  uno a otro, e incluso un poco más deprisa de lo que salen, sin que se pierda ninguno.
+//  uno a otro sin que se pierda ninguno. Si además llegan un poco más deprisa de lo que salen,
+//  por ejemplo con paradas de 7 ciclos, aguanta ráfagas de unos 1200 bytes antes de llenarse.
 //
 //  LED[7:0]  último byte recibido         LED[15:8] cuántos se han recibido
 //  Visualizador: código ASCII recibido en los dos primeros dígitos y enviado en los últimos
