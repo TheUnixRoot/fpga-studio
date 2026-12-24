@@ -5,6 +5,8 @@ import { pinValue, portName } from './chip-model.js';
 import { emit, state } from './store.js';
 import { ellipsis, h, integer, setText } from './ui.js';
 
+const fact = (k, v) => [h('dt', {}, k), h('dd', { class: 'mono' }, v)];
+
 /** Rellena `root` y devuelve la función que refresca los valores en vivo. */
 export function inspect(root, model, at) {
   const live = [];
@@ -33,7 +35,7 @@ export function inspect(root, model, at) {
       .map(([, cls, text]) => h('span', { class: 'key' }, h('i', { class: `mark ${cls}` }), text));
     const t = model.at(x, y);
     const kind = model.kind(x, y);
-    const names = { clb: 'CLB', bram: 'Bloque BRAM', io: 'Pads de E/S' };
+    const names = { clb: 'CLB', bram: model.dspColumns.has(x) ? 'BRAM y DSP' : 'Bloque BRAM', io: 'Pads de E/S' };
     const head = (extra) =>
       h(
         'header',
@@ -42,13 +44,16 @@ export function inspect(root, model, at) {
         key.length > 0 && h('div', { class: 'keys', title: 'Colores de los cables resaltados en el chip' }, key),
       );
     if (kind === 'io') return t.ios.length ? [head(''), ...t.ios.map(pad)] : [head('sin usar')];
-    if (kind === 'bram') return t.bram === null ? [head('sin usar')] : [head(''), memory(model.plan.brams[t.bram])];
+    if (kind === 'bram') {
+      const blocks = [t.bram !== null && memory(model.plan.brams[t.bram]), t.dsp !== null && multiplier(t.dsp)].filter(Boolean);
+      return [head(blocks.length ? '' : 'sin usar'), ...blocks];
+    }
     if (!t.luts.length && !t.dffs.length) return [head('sin usar')];
-    const cells = [...t.luts.map((i) => lut(model.plan.luts[i])), ...t.dffs.map((i) => dff(model.plan.dffs[i]))];
+    const cells = [...t.luts.map((i) => lut(model.plan.luts[i], model.carries.get(i))), ...t.dffs.map((i) => dff(model.plan.dffs[i]))];
     return [head(`${t.luts.length}/4 LUT4 · ${t.dffs.length}/4 DFF`), ...cells];
   }
 
-  function lut(l) {
+  function lut(l, carry) {
     const tt = parseInt(l.tt, 16);
     return h(
       'section',
@@ -56,6 +61,9 @@ export function inspect(root, model, at) {
       h('h4', {}, `LUT ${l.slot}`, h('span', { class: 'mono muted' }, `0x${l.tt}`), l.latch && h('span', { class: 'muted' }, 'lazo de un latch')),
       netRow('Sal.', l.output),
       ...l.inputs.map((n, i) => netRow(`E${i}`, n)),
+      carry && h('h4', { class: 'sub' }, 'Acarreo', h('span', { class: 'muted' }, `cadena ${carry.chain}, bit ${carry.bit}`)),
+      carry?.sum && netRow('Suma', carry.sum),
+      carry?.co && netRow('Llev.', carry.co),
       h('div', { class: 'expr mono' }, `= ${expression(tt, l.inputs)}`),
       l.inputs.length > 0 && truthTable(tt, l.inputs),
     );
@@ -98,8 +106,32 @@ export function inspect(root, model, at) {
     );
   }
 
+  /** Multiplicador, con sus operandos y su producto en vivo. */
+  function multiplier(i) {
+    const d = model.plan.dsps[i];
+    const kind = (signed) => (signed ? 'con signo' : 'sin signo');
+    const product = h('dd', { class: 'mono' });
+    live.push(() => {
+      const bits = state.sim?.values.dsps[i];
+      const value = bits ? BigInt(`0b${bits}`) : null;
+      setText(product, value === null ? '–' : String(d.a_signed || d.b_signed ? BigInt.asIntN(bits.length, value) : value));
+    });
+    return h(
+      'section',
+      { class: 'cell' },
+      h('h4', {}, d.name, h('span', { class: 'muted' }, 'DSP')),
+      h(
+        'dl',
+        { class: 'facts' },
+        fact('Operando A', `${d.a.length} bits ${kind(d.a_signed)}`),
+        fact('Operando B', `${d.b.length} bits ${kind(d.b_signed)}`),
+        fact('Registro de salida', d.registered ? 'sí' : 'no'),
+        h('dt', {}, `Producto (${d.p.length} bits)`), product,
+      ),
+    );
+  }
+
   function memory(b) {
-    const fact = (k, v) => [h('dt', {}, k), h('dd', { class: 'mono' }, v)];
     return h(
       'section',
       { class: 'cell' },

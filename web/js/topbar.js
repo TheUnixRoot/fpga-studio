@@ -1,9 +1,9 @@
 // Barra superior: diseño, chip, síntesis, reloj e indicadores.
 
-import { importFiles, loadExample, selectDevice, synthesize } from './design.js';
+import { importFiles, loadExample, selectDevice, setOption, synthesize } from './design.js';
 import { reset, setAuto, setHz, step } from './sim.js';
-import { currentExample, deviceById, isDirty, isEdited, on, state } from './store.js';
-import { decimal, faces, h, icon, integer, menuButton, percent, setText } from './ui.js';
+import { currentExample, deviceById, isDirty, isEdited, isTargetMhz, on, state } from './store.js';
+import { decimal, faces, h, icon, integer, menuButton, notice, number, percent, setText, signed, toggle } from './ui.js';
 
 const RATES = [1, 5, 20, 100, 1000, 10000];
 
@@ -37,7 +37,7 @@ function designBar() {
     () =>
       state.devices.map((d) => ({
         id: d.id, title: d.name, checked: d.id === state.deviceId,
-        detail: `${integer(d.lut4)} LUT4 · ${integer(d.dff)} DFF · ${d.bram} BRAM · ${d.io} E/S · ${d.clb_cols}×${d.clb_rows} CLB`,
+        detail: `${integer(d.lut4)} LUT4 · ${integer(d.dff)} DFF · ${d.bram} BRAM · ${d.dsp} DSP · ${d.io} E/S · ${d.clb_cols}×${d.clb_rows} CLB`,
       })),
     selectDevice,
   );
@@ -58,13 +58,17 @@ function designBar() {
     h('span', { class: 'wide-only' }, 'Importar JSON Yosys'),
   );
 
+  const tech = techOptions();
+
   const showSource = () => {
+    tech.show();
     const e = currentExample();
     if (e) example.show('Ejemplo', e.title, isEdited() ? 'editado' : '');
     else example.show('Diseño', state.netlist?.name ?? 'propio');
     chip.show('Chip', deviceById(state.deviceId)?.name ?? '');
   };
   const showBusy = () => {
+    tech.disable(state.busy);
     run.disabled = example.disabled = chip.disabled = importer.disabled = state.busy;
     run.setAttribute('aria-busy', String(state.busy));
     runFaces.show(state.busy ? 1 : 0);
@@ -77,9 +81,62 @@ function designBar() {
     'div',
     { class: 'bar' },
     h('span', { class: 'brand' }, icon('chip'), 'fpga-studio'),
-    example, chip, run, importer, file,
-    badges(),
+    example, chip, tech.node, run, importer, file,
+    designStatus(),
   );
+}
+
+function designStatus() {
+  const design = h('span', { class: 'ellipsis' });
+  const status = h('div', { class: 'design-state push', role: 'status' }, h('span', { class: 'dot' }), design);
+  const showStatus = () => {
+    const r = state.report;
+    const place = r && `${r.name} en ${r.device.name}`;
+    let [cls, text] = r ? ['ok', `Sintetizado: ${place}`] : ['', 'Nada sintetizado todavía'];
+    if (state.busy) [cls, text] = ['', 'Sintetizando…'];
+    else if (state.failure) [cls, text] = ['failed', r ? `Síntesis fallida; se conserva ${place}` : 'Síntesis fallida'];
+    else if (isDirty()) [cls, text] = ['dirty', `Cambios sin sintetizar (se muestra ${place})`];
+    status.className = `design-state push ${cls}`;
+    setText(design, text);
+    status.title = text;
+  };
+  on('design busy source', showStatus);
+  showStatus();
+  return status;
+}
+
+/** Reloj objetivo y recursos dedicados con los que se sintetiza. */
+function techOptions() {
+  const mhz = h('input', {
+    type: 'number', class: 'small-field', min: '0.1', max: '1000', step: 'any', 'aria-label': 'Frecuencia objetivo en MHz',
+    onchange: () => {
+      const value = mhz.valueAsNumber;
+      if (isTargetMhz(value)) setOption('targetMhz', value);
+      else {
+        mhz.value = String(state.targetMhz);
+        notice('target', { kind: 'warning', text: `La frecuencia objetivo debe estar entre ${number(0.1)} y ${integer(1000)} MHz. Se mantiene en ${number(state.targetMhz)} MHz.` });
+      }
+    },
+  });
+  const field = h('label', { class: 'field target', title: 'Reloj objetivo: la holgura dice si el diseño llega a tiempo a esa frecuencia' }, h('span', { class: 'key' }, 'Objetivo'), mhz, 'MHz');
+  const onOff = (key, name, title) => {
+    const text = faces(`${name} OFF`, `${name} ON`);
+    const button = toggle(text, state[key], (v) => setOption(key, v), { title });
+    return { button, show: () => (button.set(state[key]), text.show(state[key] ? 1 : 0)) };
+  };
+  const dsp = onOff('useDsp', 'DSP', 'Multiplica con los bloques DSP del chip; si no, con LUT4');
+  const carry = onOff('useCarry', 'Carry Chains', 'Suma y compara con las cadenas de acarreo del chip; si no, solo con LUT4');
+  return {
+    node: h('div', { class: 'tech', role: 'group', 'aria-label': 'Opciones de síntesis' }, field, h('div', { class: 'group' }, dsp.button, carry.button)),
+    show() {
+      if (document.activeElement !== mhz) mhz.value = String(state.targetMhz);
+      dsp.show();
+      carry.show();
+    },
+    disable(off) {
+      for (const b of [mhz, dsp.button, carry.button]) b.disabled = off;
+    },
+  };
 }
 
 function badges() {
@@ -88,21 +145,27 @@ function badges() {
     const node = h('span', { class: 'badge', title }, h('span', { class: 'key' }, key), val);
     return { node, val };
   };
-  const use = { LUT4: make('LUT4', ''), DFF: make('DFF', ''), BRAM: make('BRAM', '') };
+  const use = { LUT4: make('LUT4', ''), DFF: make('DFF', ''), BRAM: make('BRAM', ''), DSP: make('DSP', '') };
   const fmax = make('Fmax', '');
+  const slack = make('Timing', '');
   on('design', () => {
     const utilization = state.failure?.utilization ?? state.report?.utilization;
     for (const [kind, b] of Object.entries(use)) {
       const r = utilization?.find((x) => x.kind === kind);
-      setText(b.val, r ? percent(r.percent) : '–');
+      setText(b.val, !r ? '–' : r.available ? percent(r.percent) : 'no hay');
       b.node.title = r ? `${integer(r.used)} de ${integer(r.available)} ${kind}` : '';
       b.node.classList.toggle('over', !!r?.overflow);
     }
     const t = state.failure?.utilization ? null : state.report?.timing;
     setText(fmax.val, t?.fmax_mhz ? `${decimal(t.fmax_mhz, 1)} MHz` : '–');
     fmax.node.title = t?.combinational_only ? 'Diseño combinacional: frecuencia equivalente a su retardo' : 'Frecuencia máxima de reloj según el análisis estático de tiempos';
+    const setup = t?.setup_slack_ns ?? null;
+    setText(slack.val, setup === null ? '–' : `${t.timing_met ? 'PASS' : 'VIOLATION'} ${signed(setup, 1)} ns`);
+    slack.node.classList.toggle('pass', setup !== null && t.timing_met);
+    slack.node.classList.toggle('over', setup !== null && !t.timing_met);
+    slack.node.title = setup === null ? '' : `Holgura de setup a ${number(t.target_freq_mhz)} MHz (periodo de ${decimal(t.target_period_ns, 2)} ns)`;
   });
-  return h('div', { class: 'badges push', 'aria-label': 'Ocupación y frecuencia', role: 'group' }, ...Object.values(use).map((b) => b.node), fmax.node);
+  return h('div', { class: 'badges push', 'aria-label': 'Ocupación y frecuencia', role: 'group' }, ...Object.values(use).map((b) => b.node), fmax.node, slack.node);
 }
 
 function clockBar() {
@@ -123,8 +186,6 @@ function clockBar() {
   );
   const cycle = h('output', { 'aria-label': 'Ciclo actual' }, '–');
   const hint = h('span', { class: 'clock-hint ellipsis' });
-  const design = h('span', { class: 'ellipsis' });
-  const status = h('div', { class: 'design-state push', role: 'status' }, h('span', { class: 'dot' }), design);
 
   const showClock = () => {
     const off = !state.report || state.busy;
@@ -134,22 +195,9 @@ function clockBar() {
     autoFaces.show(state.auto ? 1 : 0);
     setText(hint, state.report || state.busy ? '' : 'Sintetiza un diseño para poder mover el reloj.');
   };
-  const showStatus = () => {
-    const r = state.report;
-    const place = r && `${r.name} en ${r.device.name}`;
-    let [cls, text] = r ? ['ok', `Sintetizado: ${place}`] : ['', 'Nada sintetizado todavía'];
-    if (state.busy) [cls, text] = ['', 'Sintetizando…'];
-    else if (state.failure) [cls, text] = ['failed', r ? `Síntesis fallida; se conserva ${place}` : 'Síntesis fallida'];
-    else if (isDirty()) [cls, text] = ['dirty', `Cambios sin sintetizar (se muestra ${place})`];
-    status.className = `design-state push ${cls}`;
-    setText(design, text);
-    status.title = text;
-  };
-  on('design busy clock', showClock);
-  on('design busy source', showStatus);
+  on('design busy clock turbo', showClock);
   on('design sim', () => setText(cycle, state.sim ? integer(state.sim.cycle) : '–'));
   showClock();
-  showStatus();
   return h(
     'div',
     { class: 'bar clock' },
@@ -158,6 +206,6 @@ function clockBar() {
     h('span', { class: 'sep' }),
     h('span', { class: 'cycle' }, 'Ciclo', cycle),
     hint,
-    status,
+    badges(),
   );
 }

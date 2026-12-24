@@ -1,0 +1,38 @@
+/* Evaluador */
+.grader { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(320px, 1fr); }
+.grade-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.grade-results { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.grade-results > h3 { margin-top: 8px; }
+.grade-results > * { flex: none; }
+.score .track { height: 8px; margin: 6px 0; }
+.score-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.score-line b { font-size: 20px; font-weight: 600; }
+.score.ok .fill { background: var(--ok); }
+.score.bad .fill { background: var(--warn); }
+.verdict { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.score.ok .verdict, .outcome.ok { color: var(--ok); }
+.score.bad .verdict, .outcome.bad { color: var(--red-tx); }
+.outcome { position: relative; display: inline-flex; align-self: center; }
+
+.constraints { display: grid; grid-template-columns: auto auto auto 1fr; gap: 0 12px; font-size: 12px; }
+.constraints li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--line-soft); }
+
+.case { border: 1px solid var(--line); border-bottom: 0; background: var(--bg1); font-size: 12px; }
+.case:last-child { border-bottom: 1px solid var(--line); }
+.case summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 7ch; gap: 0 10px; align-items: baseline; padding: 6px 10px; cursor: pointer; list-style: none; }
+.case summary:hover { background: var(--bg2); }
+.case summary:focus-visible { outline-offset: -2px; }
+.case summary b { text-align: right; font-weight: 500; }
+.case-error { padding: 4px 10px 8px; color: var(--red-tx); overflow-wrap: anywhere; }
+.case table { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--bg0); border-top: 1px solid var(--line-soft); }
+.case th { font-weight: 400; text-align: left; color: var(--tx3); }
+.case th, .case td { padding: 3px 8px; vertical-align: baseline; border-bottom: 1px solid var(--line-soft); }
+.case th:nth-child(1) { width: 32px; }
+.case th:nth-child(2) { width: 46px; }
+.case th:nth-child(3) { width: 62px; }
+.case .value { overflow-wrap: anywhere; white-space: pre-wrap; }
+.case tr.bad td:last-child { color: var(--red-tx); }
+
+@media (max-width: 720px) {
+  .grader { grid-template-columns: 1fr; grid-template-rows: 1fr 1.4fr; }
+}

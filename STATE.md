@@ -17,7 +17,7 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H9 · Placa: pantalla VGA 64×64 y UART 8N1
 - [x] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
 - [x] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
-- [ ] H12 · Interfaz web v2
+- [x] H12 · Interfaz web v2
 - [ ] H13 · Revisión adversarial v2, verificación, README, DONE_V2.flag
 
 ## Decisiones técnicas
@@ -81,3 +81,6 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
     no se indican otros. En la CLI, no caber en el chip es suspender (1); no compilar, un error de uso (2).
 25. **Periféricos en la API**: `vga_since` y `uart_since` (opcionales en `/api/sim/*`) dicen qué tiene ya el cliente; así
     la imagen solo viaja si ha cambiado. `run-burst` sin `vga_since` usa la marca `dirty` del servidor.
+26. **Interfaz v2**: el evaluador trabaja con el código del editor, no con el último diseño sintetizado; los pines y el
+    chip de la suite ceden solo ante los que haya escrito la persona. El modo turbo pide una ráfaga por fotograma y se
+    detiene al salir de «Placa virtual». Un ciclo que retrocede significa placa reiniciada: se vacían pantalla y terminal.

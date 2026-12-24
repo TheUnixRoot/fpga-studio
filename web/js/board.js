@@ -1,8 +1,9 @@
-// Pestaña «Placa virtual»: visualizador, LED, interruptores, pulsadores y tabla de pines.
+// Pestaña «Placa virtual»: visualizador, LED, interruptores, pulsadores, periféricos y tabla de pines.
 
 import { bitRange, pinValue, portName } from './chip-model.js';
 import { synthesize } from './design.js';
-import { setInputs } from './sim.js';
+import { serialTerminal, vgaScreen } from './peripherals.js';
+import { refresh, setInputs } from './sim.js';
 import { currentExample, isDirty, isEdited, on, state } from './store.js';
 import { ellipsis, emptyState, h, integer, setText, toggle, uid } from './ui.js';
 
@@ -15,6 +16,7 @@ const SEGMENTS = [
 ];
 const DECIMAL = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
 const DASH = 0x40;
+const CORES = { mips: 'Mini-MIPS32', arm: 'Mini-ARM32', rv32i: 'Mini-RV32I' };
 const BUTTONS = [['C', 'centro'], ['U', 'arriba'], ['D', 'abajo'], ['L', 'izquierda'], ['R', 'derecha']];
 const COLUMNS = Array.from({ length: 16 }, (_, i) => 15 - i);
 const hex = (v, digits) => `0x${v.toString(16).toUpperCase().padStart(digits, '0')}`;
@@ -173,14 +175,23 @@ export function boardView() {
   const about = h('div', { class: 'part about' });
   const core = { pc: h('dd', { class: 'mono' }), instr: h('dd', { class: 'mono' }), asm: h('p', { class: 'asm mono' }), bram: h('dd', { class: 'mono ellipsis' }) };
 
+  // ---------------------------------------------------------------- Periféricos
+  const [screen, terminal] = [vgaScreen(), serialTerminal()];
+  /** Ciclo del último estado: si retrocede, la placa se ha reiniciado y los periféricos también. */
+  let lastCycle = 0;
+
   const pinTable = h('tbody');
   const heading = h('h3', { id: uid('pins') }, 'Pines asignados');
+  const top = h('div', { class: 'pcb-top' }, display, about, pad);
+  const [peripherals, idle] = [h('div', { class: 'peripherals' }), h('div', { class: 'peripherals idle' })];
   const pcb = h(
     'div',
     { class: 'pcb' },
-    h('div', { class: 'pcb-top' }, display, about, pad),
+    top,
+    peripherals,
     row('LED', h('div', { class: 'bank leds', role: 'group', 'aria-label': 'LED' }, leds.map((l) => l.node)), ledPorts),
     row('SW', bank, switchPorts),
+    idle,
   );
   const board = h(
     'div',
@@ -221,6 +232,15 @@ export function boardView() {
     }
     const seg = [...ports.keys()].some((p) => /^(SEG|AN)/.test(p));
     display.classList.toggle('unused', !seg);
+    screen.node.use(r.peripherals.vga);
+    terminal.node.use(r.peripherals.uart);
+    // Lo que el diseño usa, a la vista sin desplazarse; lo demás, al final.
+    const used = [r.peripherals.vga && screen.node, r.peripherals.uart && terminal.node].filter(Boolean);
+    peripherals.replaceChildren(...used);
+    peripherals.hidden = used.length === 0;
+    peripherals.classList.toggle('both', used.length === 2);
+    idle.replaceChildren(...[screen.node, terminal.node].filter((n) => !used.includes(n)));
+    idle.hidden = used.length === 2;
     showBrackets(r, 'LED', ledPorts);
     showBrackets(r, 'SW', switchPorts);
     showAbout(r);
@@ -252,7 +272,7 @@ export function boardView() {
   function showAbout(r) {
     if (r.softcore) {
       about.replaceChildren(
-        h('div', { class: 'part-head' }, h('span', { class: 'silk' }, 'Procesador'), h('span', { class: 'muted' }, r.softcore.isa === 'mips' ? 'Mini-MIPS32' : 'Mini-ARM32')),
+        h('div', { class: 'part-head' }, h('span', { class: 'silk' }, 'Procesador'), h('span', { class: 'muted' }, CORES[r.softcore.isa] ?? r.softcore.isa)),
         core.asm,
         h('dl', { class: 'facts' }, h('dt', {}, 'PC'), core.pc, h('dt', {}, 'Instrucción'), core.instr, h('dt', {}, 'BRAM activa'), core.bram),
       );
@@ -279,7 +299,7 @@ export function boardView() {
     const widths = new Map(r.floorplan.ios.map((io) => [io.port, io.bit === null ? 1 : 2]));
     pinTable.replaceChildren(
       ...[...groups.values()].map((g) => {
-        const input = /^(CLK|RST|SW|BTN)$/.test(g.name);
+        const input = /^(CLK|RST|SW|BTN|UART_RX)$/.test(g.name);
         const value = h('td', { class: 'mono' });
         // De más a menos peso, y los pines en ese mismo orden: si están cruzados se ve `s[3:0]` ↔ `SW[0:3]`.
         g.bits.sort((a, b) => b.bit - a.bit);
@@ -345,6 +365,8 @@ export function boardView() {
       node.setAttribute('aria-label', `LED${i} ${on ? 'encendido' : 'apagado'}`);
     }
     showDisplay();
+    if (s.vga) screen.receive(s.vga);
+    if (s.uart) terminal.receive(s.uart);
     for (const { value, bits, base, digits: width } of pinRows) {
       const levels = bits.map((b) => pinValue(b.raw, s.board));
       if (levels.some((v) => v === null)) setText(value, bits[0].raw === 'CLK' ? 'reloj' : '–');
@@ -361,14 +383,41 @@ export function boardView() {
   }
 
   const visible = () => !panel.hidden;
+  const forget = () => {
+    screen.forget();
+    terminal.forget();
+    lastCycle = 0;
+  };
   on('design', () => {
+    forget();
     showDesign();
     showInputs();
     showSim();
   });
   on('inputs', showInputs);
-  on('sim', () => visible() && showSim());
+  on('sim', () => {
+    if (state.sim.cycle < lastCycle) {
+      forget();
+      // Lo que traía la respuesta era solo lo nuevo respecto a la placa anterior.
+      if (visible()) refresh();
+      return;
+    }
+    lastCycle = state.sim.cycle;
+    if (visible()) showSim();
+  });
+
   showDesign();
 
-  return { panel, options: () => ({}), show: showSim };
+  return {
+    panel,
+    options() {
+      const used = state.report?.peripherals;
+      return { ...(used?.vga && { vga_since: screen.since }), ...(used?.uart && { uart_since: terminal.since }) };
+    },
+    show() {
+      screen.show();
+      terminal.show();
+      showSim();
+    },
+  };
 }

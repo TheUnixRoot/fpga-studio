@@ -6,11 +6,11 @@ import { goToDiagnostic } from './sources.js';
 import { dropProgram, loadExample, synthesize } from './design.js';
 import { CodeEditor } from './editor.js';
 import { wordAddress, MemoryGrid } from './memory-grid.js';
-import { enqueue, refresh, reportFailure, setAuto, setSim } from './sim.js';
+import { enqueue, refresh, reportFailure, setSim, stopClock } from './sim.js';
 import { emit, on, save, state } from './store.js';
 import { confirmDialog, dismissNotice, emptyState, h, icon, integer } from './ui.js';
 
-const MODES = { mips: 'Mini-MIPS32', arm: 'Mini-ARM32', hex: 'Hex crudo' };
+const MODES = { mips: 'Mini-MIPS32', arm: 'Mini-ARM32', rv32i: 'Mini-RV32I', hex: 'Hex crudo' };
 const MAX_ROWS = 1024;
 
 export function programView() {
@@ -157,7 +157,7 @@ export function programView() {
   async function load() {
     if (busy || !design || state.busy) return;
     busy = loadButton.disabled = true;
-    setAuto(false);
+    stopClock();
     const source = editor.value;
     const memory = target;
     try {
@@ -297,8 +297,8 @@ export function programView() {
     message.replaceChildren(
       design
         ? emptyState('memory', 'Este diseño no usa memoria BRAM', 'Una BRAM es un bloque de memoria dedicado del chip. Los procesadores de ejemplo la usan para el programa, los registros y los datos: carga uno y escribe tu propio ensamblador.',
-          cpu('05_mini_mips32', 'Cargar Mini-MIPS32', true), cpu('06_mini_arm32', 'Cargar Mini-ARM32', false))
-        : emptyState('memory', 'No hay memorias que programar', 'Sintetiza primero un diseño con memorias, como los procesadores de los ejemplos 5 y 6.',
+          cpu('05_mini_mips32', 'Cargar Mini-MIPS32', true), cpu('06_mini_arm32', 'Cargar Mini-ARM32', false), cpu('10_mini_rv32i', 'Cargar Mini-RV32I', false))
+        : emptyState('memory', 'No hay memorias que programar', 'Sintetiza primero un diseño con memorias, como los procesadores de los ejemplos 5, 6 y 10.',
           h('button', { type: 'button', class: 'btn primary', onclick: synthesize }, 'Sintetizar y enrutar')),
     );
   }

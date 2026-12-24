@@ -4,7 +4,7 @@ import * as api from './api.js';
 import {
   currentExample, currentSource, deviceById, emit, fingerprint, isDirty, isEdited, joined, save, saveNetlist, setNetlist, sourceKey, state,
 } from './store.js';
-import { enqueue, refresh, reportFailure, setAuto, setInputs } from './sim.js';
+import { enqueue, refresh, reportFailure, setInputs, stopClock } from './sim.js';
 import { announce, confirmDialog, dismissNotice, notice } from './ui.js';
 
 const MAX_FILE = 18 * 1024 * 1024;
@@ -13,7 +13,7 @@ const MAX_FILE = 18 * 1024 * 1024;
 const PORT_MISMATCH = new Set(['PCF_UNKNOWN_PORT', 'PCF_DIRECTION', 'PCF_WIDTH']);
 
 /** Los pines de `source` siguen siendo, sin tocar, los del ejemplo cargado. */
-const hasExamplePins = (source) => {
+export const hasExamplePins = (source) => {
   const example = currentExample();
   return example !== undefined && !state.pcfTouched && source.pcf === example.pcf && source.pcf === state.pcf;
 };
@@ -27,7 +27,7 @@ async function compile(source) {
   const request = async (s) => {
     const tag = sourceKey(s);
     try {
-      return await api.post('/synthesize', { ...s, tag });
+      return await api.post('/synthesize', { ...s, tag, uart_cycles_per_bit: state.uartCyclesPerBit });
     } catch (e) {
       e.tag = tag;
       throw e;
@@ -121,7 +121,7 @@ async function run(turnOff) {
     return;
   }
   const focused = document.activeElement;
-  setAuto(false);
+  stopClock();
   state.busy = true;
   emit('busy');
   try {
@@ -226,10 +226,18 @@ export async function selectDevice(id) {
   await synthesize();
 }
 
+/** Cambia `targetMhz`, `useDsp` o `useCarry` y repite la síntesis. */
+export async function setOption(key, value) {
+  if (state.busy || state[key] === value) return;
+  state[key] = value;
+  changed();
+  await synthesize();
+}
+
 /** Chip más pequeño en el que caben los recursos indicados. */
 export const fittingDevice = (utilization) =>
   state.devices.find((d) =>
-    utilization.every((r) => r.used <= { LUT4: d.lut4, DFF: d.dff, BRAM: d.bram, IO: d.io }[r.kind]),
+    utilization.every((r) => r.used <= { LUT4: d.lut4, DFF: d.dff, BRAM: d.bram, IO: d.io, DSP: d.dsp }[r.kind]),
   );
 
 export function editCode(text) {

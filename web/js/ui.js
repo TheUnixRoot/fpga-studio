@@ -21,6 +21,9 @@ const ICONS = {
   collapseLeft: 'M10 3L5 8l5 5M13.5 3v10',
   collapseRight: 'M6 3l5 5-5 5M2.5 3v10',
   close: 'M4 4l8 8M12 4l-8 8',
+  screen: 'M2 2.5h12v8.5H2zM8 11v2.5M5 13.5h6',
+  terminal: 'M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3',
+  exam: 'M4 2h8v12H4zM6 5.5l1 1 2-2M6 9.5l1 1 2-2',
   wave: 'M1.5 11.5h3v-7h4v7h3v-7h3',
   board: 'M2 3h12v10H2zM4.5 5.5h3v3h-3zM10 6h1.5M10 8.5h1.5M4.5 11h7',
   memory: 'M3 3.5h10v9H3zM3 6.5h10M3 9.5h10M6.5 3.5v9',
@@ -102,6 +105,11 @@ export function decimal(n, digits) {
   }
   return formats.get(digits).format(n);
 }
+/** Con los decimales que tenga, dos como mucho. */
+const short = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 });
+export const number = (n) => short.format(n);
+/** Con su signo siempre a la vista. */
+export const signed = (n, digits) => `${n < 0 ? '−' : '+'}${decimal(Math.abs(n), digits)}`;
 export const percent = (n) => `${n > 0 && n < 1 ? '<1' : Math.round(n)} %`;
 
 export function announce(text) {

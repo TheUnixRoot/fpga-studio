@@ -8,6 +8,9 @@ import { BRAM_ROWS, ranges } from './chip-model.js';
 const EDGE = 0.07;
 const BODY = 0.62;
 const CHANNEL = 0.88;
+/** En las columnas con DSP, la BRAM ocupa la parte izquierda y el DSP la derecha. */
+const HALF = 0.29;
+const TALL = BRAM_ROWS - 1 + BODY;
 const LANES = 9;
 /** Píxeles por tile a partir de los que se distinguen las cuatro celdas de un CLB. */
 export const DETAIL = 17;
@@ -85,10 +88,15 @@ export class ChipPainter {
   }
 
   stepCentre(s) {
-    if (s.kind === 'BRAM') return [s.x + EDGE + BODY / 2, s.y + EDGE + BODY / 2];
+    if (s.kind === 'DSP') return [s.x + EDGE + BODY - HALF / 2, s.y + EDGE + BODY / 2];
+    if (s.kind === 'BRAM') return [s.x + EDGE + this.bramWidth(s.x) / 2, s.y + EDGE + BODY / 2];
     if (s.kind !== 'IO') return slotCentre(s.x, s.y, s.slot);
     const pad = this.pads.find((p) => p.x === s.x && p.y === s.y && p.slot === s.slot);
     return pad ? [pad.cx, pad.cy] : [s.x + 0.5, s.y + 0.5];
+  }
+
+  bramWidth(x) {
+    return this.model.dspColumns.has(x) ? HALF : BODY;
   }
 
   begin(ctx, view) {
@@ -150,8 +158,15 @@ export class ChipPainter {
     for (const s of device.bram_sites) {
       const i = model.at(s.x, s.y).bram;
       const used = i !== null;
-      this.rect(s.x + EDGE, s.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, used ? '#45367a' : '#1a1826', used ? '#8468c9' : '#3a3352');
-      if (used) this.bramLabel(s, plan.brams[i].name);
+      const w = this.bramWidth(s.x);
+      this.rect(s.x + EDGE, s.y + EDGE, w, TALL, used ? '#45367a' : '#1a1826', used ? '#8468c9' : '#3a3352');
+      if (used) this.blockLabel(s.x + EDGE, s.y, w, plan.brams[i].name, '#efeaff');
+    }
+    for (const s of device.dsp_sites) {
+      const i = model.at(s.x, s.y).dsp;
+      const used = i !== null;
+      this.rect(s.x + EDGE + BODY - HALF, s.y + EDGE, HALF, TALL, used ? '#17614c' : '#13211d', used ? '#3fbf97' : '#2b4a40');
+      if (used) this.blockLabel(s.x + EDGE + BODY - HALF, s.y, HALF, plan.dsps[i].name, '#e4fff5');
     }
     ctx.textAlign = 'left';
   }
@@ -180,16 +195,18 @@ export class ChipPainter {
     });
   }
 
-  bramLabel(site, name) {
+  /** Nombre de un bloque alto, en vertical. */
+  blockLabel(x, y, w, name, colour) {
     const { ctx, view: { k } } = this;
-    const size = Math.max(8, Math.min(13, k * 0.4));
+    const size = Math.min(13, k * w * 0.65);
+    if (size < 6) return;
     const max = Math.floor((k * (BRAM_ROWS - 0.6)) / (size * 0.6));
     if (max < 2) return;
     ctx.save();
-    ctx.translate(this.px(site.x + EDGE + BODY / 2), this.py(site.y + EDGE + (BRAM_ROWS - 1 + BODY) / 2));
+    ctx.translate(this.px(x + w / 2), this.py(y + EDGE + TALL / 2));
     ctx.rotate(-Math.PI / 2);
     ctx.font = mono(size);
-    ctx.fillStyle = '#efeaff';
+    ctx.fillStyle = colour;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(clip(name, max), 0, 0);
@@ -258,7 +275,7 @@ export class ChipPainter {
     if (critical) this.drawSteps(focusStep);
   }
 
-  drawActivity({ luts, dffs, brams }, alpha) {
+  drawActivity({ luts, dffs, brams, dsps }, alpha) {
     const { plan } = this.model;
     const fill = `rgb(${ACTIVE.join(' ')} / ${alpha})`;
     const fine = this.view.k >= DETAIL;
@@ -268,7 +285,8 @@ export class ChipPainter {
       else this.rect(l.x + EDGE + BODY / 4, l.y + EDGE + BODY / 4, BODY / 2, BODY / 2, fill);
     });
     plan.dffs.forEach((d, i) => dffs[i] === '1' && fine && this.slot(d, fill, '#ffffff'));
-    plan.brams.forEach((b, i) => brams[i] === '1' && this.rect(b.x + EDGE, b.y + EDGE, BODY, BRAM_ROWS - 1 + BODY, null, `rgb(217 204 255 / ${alpha})`, 2));
+    plan.brams.forEach((b, i) => brams[i] === '1' && this.rect(b.x + EDGE, b.y + EDGE, this.bramWidth(b.x), TALL, null, `rgb(217 204 255 / ${alpha})`, 2));
+    plan.dsps.forEach((d, i) => dsps[i] === '1' && this.rect(d.x + EDGE + BODY - HALF, d.y + EDGE, HALF, TALL, null, `rgb(196 255 232 / ${alpha})`, 2));
   }
 
   outline({ x, y }, colour, width) {
@@ -277,7 +295,7 @@ export class ChipPainter {
     if (!kind) return;
     if (kind === 'bram') {
       const top = 1 + Math.floor((y - 1) / BRAM_ROWS) * BRAM_ROWS;
-      this.rect(x + EDGE - 0.03, top + EDGE - 0.03, BODY + 0.06, BRAM_ROWS - 1 + BODY + 0.06, null, colour, width);
+      this.rect(x + EDGE - 0.03, top + EDGE - 0.03, BODY + 0.06, TALL + 0.06, null, colour, width);
     } else {
       this.rect(x + EDGE - 0.03, y + EDGE - 0.03, BODY + 0.06, BODY + 0.06, null, colour, width);
     }
@@ -392,4 +410,4 @@ export class ChipPainter {
 }
 
 /** `SW[3]` → `SW3`, `SEG_VAL[3]` → `VAL3`: en el borde del chip no sobra espacio. */
-const padLabel = (io) => (io.pin ?? 'sin pin').replace('SEG_', '').replace(/[[\]]/g, '');
+const padLabel = (io) => (io.pin ?? 'sin pin').replace(/^(SEG|VGA|UART)_/, '').replace(/[[\]]/g, '');

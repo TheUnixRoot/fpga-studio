@@ -6,9 +6,10 @@ import { chipView } from './chip.js';
 import { collapseButton, mountColumns } from './columns.js';
 import { fileOf } from './diagnostics.js';
 import { importFiles, loadExample, resume, synthesize } from './design.js';
+import { graderView } from './grader.js';
 import { programView } from './program.js';
 import { mountReport, RESOURCES } from './report.js';
-import { configure, refresh, reportFailure } from './sim.js';
+import { configure, refresh, reportFailure, setTurbo } from './sim.js';
 import { goToDiagnostic, hasPlace, mountSources } from './sources.js';
 import { deviceById, diagnostics, emit, isDirty, on, restore, save, state } from './store.js';
 import { mountTopbar } from './topbar.js';
@@ -18,22 +19,25 @@ import { wavesView } from './waves.js';
 const FIRST_EXAMPLE = '01_alu_8bit';
 
 /** Cada vista: `{ panel, show(), options() }`; `show` se llama al hacerse visible. */
-const views = { chip: chipView(), board: boardView(), waves: wavesView(), program: programView() };
-const TITLES = { chip: 'Chip y floorplan', board: 'Placa virtual', waves: 'Analizador lógico', program: 'Programa BRAM' };
+const views = { chip: chipView(), board: boardView(), waves: wavesView(), program: programView(), grader: graderView() };
+const TITLES = { chip: 'Chip y floorplan', board: 'Placa virtual', waves: 'Analizador lógico', program: 'Programa BRAM', grader: 'Evaluador (Testbench)' };
 
 function mountCentre(root) {
+  const strip = staleStrip();
   const tabs = new Tabs(
     'Vistas del simulador',
     Object.entries(views).map(([id, v]) => ({ id, label: TITLES[id], panel: v.panel })),
     (id) => {
       state.centreTab = id;
       save();
+      if (id !== 'board') setTurbo(false);
+      strip.update();
       views[id].show();
       if (state.sim && Object.keys(views[id].options()).length > 0) refresh();
     },
   );
   on('tab', () => tabs.select(state.centreTab));
-  root.append(tabs.list, staleStrip(), ...Object.values(views).map((v) => v.panel));
+  root.append(tabs.list, strip, ...Object.values(views).map((v) => v.panel));
   tabs.select(state.centreTab);
 }
 
@@ -42,7 +46,8 @@ function staleStrip() {
   const strip = h('div', { class: 'strip', hidden: true });
   const update = () => {
     const { report: r, failure } = state;
-    strip.hidden = state.busy || !(failure || isDirty());
+    // El evaluador trabaja con el código del editor, no con el último diseño sintetizado.
+    strip.hidden = state.busy || state.centreTab === 'grader' || !(failure || isDirty());
     if (strip.hidden) return;
     strip.className = `strip ${failure ? 'error' : 'warning'}`;
     const shown = r && `«${r.name}» en ${r.device.name}`;
@@ -69,6 +74,7 @@ function staleStrip() {
     }
   };
   on('design busy source', update);
+  strip.update = update;
   return strip;
 }
 

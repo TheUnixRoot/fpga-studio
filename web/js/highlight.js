@@ -63,13 +63,15 @@ function opensComment(line, inComment) {
   }
 }
 
-const PCF = /(#.*)|(\bset_io\b)|((?:^|\s)-[\w-]+)|(\b(?:CLK|RST|SW|LED|BTN[CUDLR]?|SEG_VAL|SEG|AN)(?=[\s[\d]|$))|(\b\d+\b)/g;
+const PCF = /(#.*)|(\bset_io\b)|((?:^|\s)-[\w-]+)|(\b(?:CLK|RST|SW|LED|BTN[CUDLR]?|SEG_VAL|SEG|AN|VGA_(?:X|Y|RGB|WE)|UART_[RT]X)(?=[\s[\d]|$))|(\b\d+\b)/g;
 const pcf = (line) =>
   scan(line, PCF, (m) => (m[1] ? 'comment' : m[2] ? 'keyword' : m[3] ? 'directive' : m[4] ? 'type' : 'number'));
 
-const ASM_REST = '|(^\\s*[\\w.$]+:)|(\\.[a-z]+)|(#?[-+]?\\b0[xX][\\da-fA-F_]+|#?[-+]?\\b0[bB][01_]+|#?[-+]?\\b\\d+\\b)|(\\$\\w+|\\b(?:r\\d+|sp|lr|pc)\\b)|([A-Za-z]\\w*)';
-const MIPS = new RegExp(`(#.*|//.*)${ASM_REST}`, 'g');
-const ARM = new RegExp(`(;.*|@.*|//.*|^\\s*#.*)${ASM_REST}`, 'gi');
+const ASM_REST = (registers) =>
+  `|(^\\s*[\\w.$]+:)|(\\.[a-z]+)|(#?[-+]?\\b0[xX][\\da-fA-F_]+|#?[-+]?\\b0[bB][01_]+|#?[-+]?\\b\\d+\\b)|(\\$\\w+|\\b(?:${registers})\\b)|([A-Za-z]\\w*)`;
+const MIPS = new RegExp(`(#.*|//.*)${ASM_REST('r\\d+|sp|lr|pc')}`, 'g');
+const ARM = new RegExp(`(;.*|@.*|//.*|^\\s*#.*)${ASM_REST('r\\d+|sp|lr|pc')}`, 'gi');
+const RISCV = new RegExp(`(#.*|//.*)${ASM_REST('x\\d+|zero|ra|sp|gp|tp|fp|pc|t[0-6]|s\\d+|a[0-7]')}`, 'g');
 
 function asm(re) {
   return (line) => {
@@ -95,6 +97,7 @@ const LANGUAGES = {
   pcf,
   mips: asm(MIPS),
   arm: asm(ARM),
+  rv32i: asm(RISCV),
   hex: (line) => scan(line, HEX, (m) => (m[1] ? 'comment' : m[2] ? 'directive' : 'number')),
   json: (line) => scan(line, JSON_TOKENS, (m) => (m[1] ? 'type' : m[2] ? 'string' : m[3] ? 'number' : 'keyword')),
 };

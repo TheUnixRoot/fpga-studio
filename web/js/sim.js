@@ -28,7 +28,7 @@ export function enqueue(job) {
 
 /** Aviso para un fallo que no tiene un sitio propio en la interfaz. */
 export function reportFailure(error, retry) {
-  setAuto(false);
+  stopClock();
   if (error instanceof api.NetworkError) {
     notice('net', {
       kind: 'error',
@@ -147,6 +147,7 @@ let owed = 0;
 
 export function setAuto(on) {
   if (on === state.auto || (on && !state.report)) return;
+  if (on) setTurbo(false);
   state.auto = on;
   if (on) startTicking();
   else stopTicking();
@@ -215,3 +216,64 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopTicking();
   else startTicking();
 });
+
+// ---------------------------------------------------------------- Modo turbo
+
+/** Velocidad real, medida cada medio segundo: imágenes y ciclos por segundo. */
+export const turboRate = { fps: 0, cycles: 0 };
+let burst = 0;
+
+/** Una ráfaga de ciclos por cada imagen del navegador, sin grabar ondas. */
+export function setTurbo(on) {
+  if (on === state.turbo || (on && !state.report)) return;
+  if (on) setAuto(false);
+  state.turbo = on;
+  burst++;
+  if (on) runBursts(burst);
+  emit('turbo');
+}
+
+/** Detiene el reloj automático y el modo turbo. */
+export function stopClock() {
+  setAuto(false);
+  setTurbo(false);
+}
+
+export function setTurboCycles(n) {
+  state.turboCycles = n;
+  save();
+}
+
+async function runBursts(mine) {
+  let [since, frames, cycle] = [performance.now(), 0, state.sim?.cycle ?? 0];
+  Object.assign(turboRate, { fps: 0, cycles: 0 });
+  while (mine === burst) {
+    // Con la pestaña oculta el navegador no da más fotogramas, y el turbo se detiene solo.
+    await new Promise(requestAnimationFrame);
+    if (mine !== burst || !(await send('/sim/run-burst', { cycles: state.turboCycles }))) return;
+    frames++;
+    const elapsed = performance.now() - since;
+    if (elapsed < 500 || mine !== burst) continue;
+    const now = state.sim?.cycle ?? 0;
+    Object.assign(turboRate, { fps: (frames * 1000) / elapsed, cycles: Math.max(0, ((now - cycle) * 1000) / elapsed) });
+    [since, frames, cycle] = [performance.now(), 0, now];
+    emit('turbo');
+  }
+}
+
+// ---------------------------------------------------------------- Puerto serie
+
+/** Escribe en el terminal serie. Devuelve `false` si el servidor no lo acepta. */
+export function sendSerial(body) {
+  return enqueue(async () => {
+    if (!state.report) return false;
+    try {
+      await api.post('/board/uart/send', body);
+      if (state.sim) setSim(await api.get('/sim/state', viewOptions()));
+      return true;
+    } catch (e) {
+      reportFailure(e, refresh);
+      return false;
+    }
+  });
+}

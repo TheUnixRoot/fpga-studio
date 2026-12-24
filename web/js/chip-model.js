@@ -1,6 +1,9 @@
 // Índices sobre el informe de síntesis: qué hay en cada posición del chip y quién gobierna cada net.
 
+/** Alto en tiles de una BRAM y de un DSP, que comparten columna. */
 export const BRAM_ROWS = 4;
+
+const EMPTY = () => ({ luts: [], dffs: [], ios: [], bram: null, dsp: null });
 
 export class ChipModel {
   constructor(report) {
@@ -13,7 +16,7 @@ export class ChipModel {
     this.sinks = new Map();
     this.routes = new Map();
 
-    const { luts, dffs, brams, ios, routes } = this.plan;
+    const { luts, dffs, brams, dsps, carries, ios, routes } = this.plan;
     luts.forEach((l, i) => {
       this.tile(l.x, l.y).luts.push(i);
       this.drivers.set(l.output, { kind: 'lut', i, x: l.x, y: l.y });
@@ -28,6 +31,13 @@ export class ChipModel {
       for (let k = 0; k < BRAM_ROWS; k++) this.tile(b.x, b.y + k).bram = i;
       for (const net of b.addr.flat()) this.sink(net, b);
     });
+    dsps.forEach((d, i) => {
+      for (let k = 0; k < BRAM_ROWS; k++) this.tile(d.x, d.y + k).dsp = i;
+      for (const net of [...d.a, ...d.b]) this.sink(net, d);
+      d.p.forEach((net, bit) => this.drivers.set(net, { kind: 'dsp', i, bit, x: d.x, y: d.y }));
+    });
+    /** Bit de cadena de acarreo que usa cada LUT. */
+    this.carries = new Map(carries.map((c) => [c.lut, c]));
     ios.forEach((io, i) => {
       this.tile(io.x, io.y).ios.push(i);
       if (io.dir === 'input') this.drivers.set(io.net, { kind: 'io', i, x: io.x, y: io.y });
@@ -39,6 +49,7 @@ export class ChipModel {
       t.dffs.sort((a, b) => dffs[a].slot - dffs[b].slot);
     }
     this.bramColumns = new Set(this.device.bram_columns);
+    this.dspColumns = new Set(this.device.dsp_columns);
   }
 
   key(x, y) {
@@ -46,11 +57,11 @@ export class ChipModel {
   }
   tile(x, y) {
     const key = this.key(x, y);
-    if (!this.tiles.has(key)) this.tiles.set(key, { luts: [], dffs: [], ios: [], bram: null });
+    if (!this.tiles.has(key)) this.tiles.set(key, EMPTY());
     return this.tiles.get(key);
   }
   at(x, y) {
-    return this.tiles.get(this.key(x, y)) ?? { luts: [], dffs: [], ios: [], bram: null };
+    return this.tiles.get(this.key(x, y)) ?? EMPTY();
   }
   sink(net, cell) {
     if (!this.sinks.has(net)) this.sinks.set(net, []);
@@ -69,13 +80,17 @@ export class ChipModel {
   /** Nets de entrada y de salida de todo lo que hay en una posición. */
   netsOf({ x, y }) {
     const t = this.at(x, y);
-    const { luts, dffs, brams, ios } = this.plan;
+    const { luts, dffs, brams, dsps, ios } = this.plan;
     const inputs = [...t.luts.flatMap((i) => luts[i].inputs), ...t.dffs.map((i) => dffs[i].d)];
     const outputs = [...t.luts.map((i) => luts[i].output), ...t.dffs.map((i) => dffs[i].q)];
     if (t.bram !== null) {
       const b = brams[t.bram];
       inputs.push(...b.addr.flat());
       outputs.push(...[...this.routes.keys()].filter((n) => n.startsWith(`${b.name}.rd`)));
+    }
+    if (t.dsp !== null) {
+      inputs.push(...dsps[t.dsp].a, ...dsps[t.dsp].b);
+      outputs.push(...dsps[t.dsp].p);
     }
     for (const i of t.ios) (ios[i].dir === 'input' ? outputs : inputs).push(ios[i].net);
     return { inputs: [...new Set(inputs)], outputs: [...new Set(outputs)] };
@@ -87,8 +102,9 @@ export class ChipModel {
     if (!route) return [];
     // En el árbol de rutado cada tile es destino de un único tramo.
     const into = new Map(route.segments.map((s) => [this.key(s[2], s[3]), s]));
-    const block = this.at(at.x, at.y).bram;
-    const top = block === null ? at.y : this.plan.brams[block].y;
+    const { bram, dsp } = this.at(at.x, at.y);
+    const block = this.plan.brams[bram] ?? this.plan.dsps[dsp] ?? null;
+    const top = block === null ? at.y : block.y;
     const path = new Set();
     for (let y = top; y < top + (block === null ? 1 : BRAM_ROWS); y++) {
       for (let s = into.get(this.key(at.x, y)); s && !path.has(s); s = into.get(this.key(s[0], s[1]))) path.add(s);
@@ -102,6 +118,7 @@ export class ChipModel {
     if (!d || !sim) return null;
     if (d.kind === 'lut') return Number(sim.values.luts[d.i]);
     if (d.kind === 'dff') return Number(sim.values.dffs[d.i]);
+    if (d.kind === 'dsp') return Number(sim.values.dsps[d.i].at(-1 - d.bit));
     return pinValue(this.plan.ios[d.i].pin, sim.board);
   }
 }

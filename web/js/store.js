@@ -23,6 +23,12 @@ export const state = {
   baseline: '',
   exampleId: null,
   deviceId: null,
+  /** Opciones de síntesis: reloj objetivo, bloques DSP y cadenas de acarreo. */
+  targetMhz: 50,
+  useDsp: true,
+  useCarry: true,
+  /** Velocidad del terminal serie de la placa. */
+  uartCyclesPerBit: 8,
   /** Netlist importada: `{ name, text, hash, pcf }`; `text` es null si no se pudo conservar al recargar. */
   netlist: null,
   /** Programas en edición por modo: `{ mips: { source, preset }, … }`. */
@@ -48,13 +54,18 @@ export const state = {
   /** Mandos de la placa tal como los ve el usuario (se adelantan a la respuesta del servidor). */
   inputs: { switches: 0, buttons: 0, reset: false },
   auto: false,
+  /** Modo turbo de la pantalla: ráfagas de `turboCycles` ciclos por imagen. */
+  turbo: false,
+  turboCycles: 4096,
   /** Memoria que se vigila en «Programa BRAM». */
   watched: null,
+  /** Evaluador: suite en edición `{ preset, text }`. */
+  suite: null,
 };
 
 const listeners = new Map();
 
-/** Temas: catalog, source, replaced, design, program, busy, sim, inputs, clock, tab, layout. */
+/** Temas: catalog, source, replaced, design, program, busy, sim, inputs, clock, turbo, tab, layout. */
 export function on(topics, fn) {
   for (const t of topics.split(' ')) {
     if (!listeners.has(t)) listeners.set(t, []);
@@ -71,11 +82,18 @@ const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isWidth = (v) => v === null || Number.isFinite(v);
 const onlyValid = (o, valid) => (isObject(o) ? Object.fromEntries(Object.entries(o).filter(([k, v]) => valid(v, k))) : {});
 
+/** Límites del reloj objetivo que admite el servidor. */
+export const isTargetMhz = (v) => Number.isFinite(v) && v >= 0.1 && v <= 1000;
+
 /** Lo que se guarda y cómo se comprueba al leerlo: puede ser de otra versión o estar manipulado. */
 const PERSISTED = {
   code: isText, pcf: isText, baseline: isText, pcfTouched: (v) => typeof v === 'boolean',
   exampleId: isText, deviceId: isText, leftTab: isText, centreTab: isText,
   hz: (v) => Number.isFinite(v) && v >= 1,
+  targetMhz: (v) => isTargetMhz(v), useDsp: (v) => typeof v === 'boolean', useCarry: (v) => typeof v === 'boolean',
+  uartCyclesPerBit: (v) => Number.isInteger(v) && v >= 2 && v <= 65535,
+  turboCycles: (v) => Number.isInteger(v) && v >= 1 && v <= 50_000,
+  suite: (v) => isObject(v) && isText(v.text) && (v.preset === null || isText(v.preset)),
   asm: isObject, layout: isObject,
   program: (v) => isObject(v) && [v.memory, v.mode, v.source].every(isText),
 };
@@ -130,9 +148,10 @@ export function saveNetlist() {
 /** Lo que se sintetizaría ahora mismo. */
 export function currentSource() {
   const n = state.netlist;
+  const options = { device_id: state.deviceId, use_dsp: state.useDsp, use_carry_chains: state.useCarry, target_freq_mhz: state.targetMhz };
   return n
-    ? { kind: 'yosys', source: n.text, pcf: n.pcf, device_id: state.deviceId }
-    : { kind: 'verilog', source: state.code, pcf: state.pcf, device_id: state.deviceId };
+    ? { kind: 'yosys', source: n.text, pcf: n.pcf, ...options }
+    : { kind: 'verilog', source: state.code, pcf: state.pcf, ...options };
 }
 
 /** Huella de 64 bits (dos FNV-1a) de una lista de textos. */
@@ -152,7 +171,8 @@ export function fingerprint(parts) {
 
 /** Huella del fuente en edición; la de una netlist (que puede ser enorme) se calcula al importarla. */
 export function sourceKey(s = currentSource()) {
-  return fingerprint([s.kind, s.device_id, s.pcf, state.netlist ? state.netlist.hash : s.source]);
+  const options = [s.device_id, s.use_dsp, s.use_carry_chains, s.target_freq_mhz].join();
+  return fingerprint([s.kind, options, s.pcf, state.netlist ? state.netlist.hash : s.source]);
 }
 
 /** `report.tag` es la huella del fuente que generó el informe: se envía con él y el servidor la devuelve. */

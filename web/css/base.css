@@ -16,6 +16,7 @@
   --red: #ff3b3b;
   --red-tx: #ff6464;
   --warn: #dba53a;
+  --ok: #4fc587;
   --info: #8ea0b5;
   --logic: #3f7fd1;
   --wire: #b98a2f;
@@ -84,7 +85,7 @@ a { color: var(--accent); }
 .group > .btn:last-child { border-radius: 0 4px 4px 0; }
 .group > .btn[aria-pressed="true"], .group > .btn:focus-visible { position: relative; z-index: 1; }
 
-select, input[type="text"], input[type="search"] {
+select, input[type="text"], input[type="search"], input[type="number"] {
   height: 28px; padding: 0 8px; background: var(--bg0); border: 1px solid var(--line); border-radius: 4px; min-width: 0;
 }
 select { padding-right: 4px; cursor: pointer; }

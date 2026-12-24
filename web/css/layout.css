@@ -23,12 +23,18 @@
 .badge .key { font-size: 11px; color: var(--tx3); }
 .badge .val { font-family: var(--mono); font-size: 12px; }
 .badge.over .val { color: var(--red-tx); }
+.badge.pass .val { color: var(--ok); }
+
+.tech { flex: none; display: flex; align-items: center; gap: 8px; }
+.target { color: var(--tx2); }
+.target .key { color: var(--tx3); font-size: 11px; }
+.target input { width: 62px; padding: 0 4px 0 8px; }
 
 .cycle { display: flex; align-items: baseline; gap: 6px; padding: 0 4px; color: var(--tx3); }
 .cycle output { min-width: 7ch; font: 600 14px var(--mono); color: var(--tx); }
 .clock-hint { color: var(--tx2); }
 
-.design-state { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--tx2); }
+.design-state { flex-shrink: 8; display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--tx2); }
 .design-state .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #46505c; }
 .design-state.ok .dot { background: var(--accent); }
 .design-state.dirty { color: var(--warn); }
@@ -91,9 +97,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg1); }
 .toolbar .push { margin-left: auto; }
 
-@media (min-width: 1001px) and (max-width: 1240px) {
+@media (min-width: 1001px) and (max-width: 1500px) {
   .wide-only { display: none; }
+}
+@media (min-width: 1001px) and (max-width: 1240px) {
   .tab { padding: 0 8px; }
+  /* El estado ya lo cuentan la cinta y el informe. */
+  .design-state { display: none; }
+}
+@media (min-width: 1001px) and (max-width: 1180px) {
+  .bar.clock { flex-wrap: wrap; }
 }
 
 /* Columnas apiladas (ver también `wheelZooms` en ui.js): se desplaza la página entera. */
@@ -105,7 +118,8 @@ body.resizing { cursor: col-resize; user-select: none; }
   /* El reloj siempre a mano: hay que poder avanzarlo mirando la placa o el chip. */
   .bar.clock { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); }
   .bar .push { margin-left: 0; }
-  .badges { flex-wrap: wrap; }
+  .badges { flex: 0 1 auto; flex-wrap: wrap; }
+  .tech { flex-wrap: wrap; }
   #columns { display: block; }
   .splitter { display: none; }
   .column { border-bottom: 1px solid var(--line); }
@@ -118,5 +132,5 @@ body.resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 720px) {
   html { scroll-padding-top: 84px; }
   .bar.clock { gap: 6px; }
-  .bar.clock .sep, .bar.clock .design-state { display: none; }
+  .bar.clock .sep, .bar.clock .badges { display: none; }
 }

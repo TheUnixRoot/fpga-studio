@@ -4,9 +4,9 @@ import { fittingDevice, selectDevice } from './design.js';
 import { diagnosticItem } from './diagnostics.js';
 import { goToDiagnostic, hasPlace } from './sources.js';
 import { deviceById, diagnostics, on, state } from './store.js';
-import { decimal, h, icon, integer, percent, toggle } from './ui.js';
+import { decimal, h, icon, integer, number, percent, signed, toggle } from './ui.js';
 
-export const RESOURCES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S' };
+export const RESOURCES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S', DSP: 'DSP' };
 const FILTERS = { error: 'Errores', warning: 'Avisos', info: 'Info' };
 const shown = { error: true, warning: true, info: true };
 
@@ -72,7 +72,7 @@ function utilization(resources, deviceName) {
 }
 
 const rows = (items) =>
-  h('dl', { class: 'facts' }, items.filter(Boolean).flatMap(([k, v, title]) => [h('dt', { title: title ?? '' }, k), h('dd', { class: 'mono' }, v)]));
+  h('dl', { class: 'facts' }, items.filter(Boolean).flatMap(([k, v, title, bad]) => [h('dt', { title: title ?? '' }, k), h('dd', { class: `mono${bad ? ' bad' : ''}` }, v)]));
 
 /** Barra apilada lógica/cable; también la usa el panel del camino crítico. */
 export function delayBar(t) {
@@ -91,8 +91,40 @@ export function delayBar(t) {
   );
 }
 
+const nanoseconds = (ns) => (ns === null ? 'sin caminos' : `${signed(ns, 2)} ns`);
+
+/** Fmax, reloj objetivo y holguras; también en la pestaña «Chip y floorplan». */
+export const slackRows = (t, withFmax = true) =>
+  rows([
+    withFmax && ['Fmax', t.fmax_mhz ? `${decimal(t.fmax_mhz, 1)} MHz` : '–', 'Frecuencia más alta a la que funciona el diseño'],
+    ['Objetivo', `${number(t.target_freq_mhz)} MHz`, `Periodo de ${decimal(t.target_period_ns, 2)} ns. Se cambia en la barra superior`],
+    ['Holgura de setup', nanoseconds(t.setup_slack_ns), 'Lo que le sobra al camino más lento en un periodo del reloj objetivo. Negativa: no llega a tiempo', t.setup_slack_ns < 0],
+    ['Holgura de hold', nanoseconds(t.hold_slack_ns), 'Lo que tarda de más el camino más corto entre registros respecto al mínimo que pide el DFF. No depende de la frecuencia', t.hold_slack_ns < 0],
+  ]);
+
+/** Avisos de tiempos: objetivo sin cumplir y cruces de reloj sin sincronizar. */
+export function timingAlerts(t) {
+  const { crossings, unsafe_crossings: unsafe, synchronized } = t.cdc;
+  const names = [...new Set(crossings.map((c) => `${c.from} (${c.from_clock}) → ${c.to} (${c.to_clock})`))];
+  return [
+    unsafe > 0 && h(
+      'div',
+      { class: 'alert warning' },
+      icon('warning'),
+      h(
+        'div',
+        {},
+        h('b', {}, `CDC: ${unsafe === 1 ? 'un cruce' : `${integer(unsafe)} cruces`} de reloj sin sincronizar`),
+        h('ul', {}, names.slice(0, 5).map((n) => h('li', { class: 'mono' }, n)), names.length > 5 && h('li', {}, `y ${integer(names.length - 5)} más`)),
+        h('p', {}, 'Pasa cada señal por dos registros seguidos del reloj de destino.'),
+      ),
+    ),
+    t.cdc.clocks.length > 1 && unsafe === 0 && h('p', { class: 'cdc-ok' }, icon('check'), `${t.cdc.clocks.length} relojes${synchronized ? `; ${integer(synchronized)} ${synchronized === 1 ? 'cruce sincronizado' : 'cruces sincronizados'}` : ', sin cruces entre ellos'}`),
+  ].filter(Boolean);
+}
+
 function timing({ timing: t }) {
-  if (!t.fmax_mhz) return section('Tiempos', '', h('p', { class: 'muted' }, 'El diseño no tiene caminos que analizar.'));
+  if (!t.fmax_mhz) return section('Tiempos', '', h('p', { class: 'muted' }, 'El diseño no tiene caminos que analizar.'), slackRows(t), ...timingAlerts(t));
   const reg = t.fmax_reg2reg_mhz;
   return section(
     'Tiempos',
@@ -100,6 +132,8 @@ function timing({ timing: t }) {
     h('div', { class: 'fmax' }, h('b', { class: 'mono' }, decimal(t.fmax_mhz, 1)), ' MHz', h('span', { class: 'muted' }, 'Fmax')),
     t.combinational_only && h('p', { class: 'muted' }, 'Sin registros: la frecuencia solo es orientativa.'),
     delayBar(t),
+    slackRows(t, false),
+    ...timingAlerts(t),
     rows([
       ['Periodo mínimo', `${decimal(t.critical_path_ns, 2)} ns`],
       ['LUT4 en el camino', integer(t.lut_levels), 'LUT4 encadenadas en el camino crítico, el más lento contando también los cables'],
@@ -119,6 +153,7 @@ function synthesis(r) {
       ['Profundidad LUT4', integer(s.depth_levels), 'La cadena de LUT4 más larga de todo el diseño. No siempre es el camino crítico: uno con menos LUT4 puede tardar más por sus cables o por la BRAM'],
       ['Registros eliminados', integer(s.removed_regs), 'Constantes, duplicados o sin efecto en ninguna salida'],
       s.latches > 0 && ['Latches', integer(s.latches)],
+      s.carry_bits > 0 && ['Bits de acarreo', integer(s.carry_bits), 'Sumas, restas y comparaciones hechas con las cadenas de acarreo del chip'],
       ['Mapeo', r.goal === 'area' ? 'por área' : 'por velocidad', 'Si no cabe optimizando velocidad, se repite optimizando área'],
       ['Longitud de cable', `${integer(r.floorplan.wirelength)} tramos`],
       ['Canal más lleno', percent(r.floorplan.congestion.max_percent), 'Pistas ocupadas en el canal de cables con más tráfico. El 100 % no es un error: el diseño está enrutado por completo, pero justo ahí no cabe otro cable'],

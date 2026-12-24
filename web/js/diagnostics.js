@@ -3,7 +3,7 @@
 import { h, icon } from './ui.js';
 
 const STAGES = {
-  verilog: 'Verilog', yosys: 'Yosys', pcf: 'Pines', asm: 'Ensamblador', synth: 'Síntesis', pnr: 'Colocación y rutado', sta: 'Tiempos', sim: 'Simulación',
+  verilog: 'Verilog', yosys: 'Yosys', pcf: 'Pines', asm: 'Ensamblador', synth: 'Síntesis', pnr: 'Colocación y rutado', sta: 'Tiempos', sim: 'Simulación', suite: 'Suite',
 };
 const SEVERITIES = { error: 'Error', warning: 'Aviso', info: 'Información' };
 

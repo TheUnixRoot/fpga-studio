@@ -4,7 +4,7 @@ import { ChipPainter, CONGESTION, DETAIL, OCCUPANCY } from './chip-draw.js';
 import { ChipModel, portName } from './chip-model.js';
 import { inspect } from './chip-inspector.js';
 import { fittingDevice, selectDevice, synthesize } from './design.js';
-import { delayBar, RESOURCES } from './report.js';
+import { delayBar, RESOURCES, slackRows, timingAlerts } from './report.js';
 import { deviceById, on, state } from './store.js';
 import {
   decimal, emptyState, faces, fitCanvas, frame, h, hideTooltip, icon, integer, percent, reducedMotion, showTooltip, Tabs, toggle, wheelZooms,
@@ -43,7 +43,7 @@ export function chipView() {
     'Detalle del chip',
     [
       { id: 'inspector', label: 'Inspector', panel: inspector },
-      { id: 'path', label: 'Camino crítico', panel: pathPanel },
+      { id: 'path', label: 'Tiempos (STA)', panel: pathPanel },
     ],
     () => {},
   );
@@ -253,13 +253,19 @@ export function chipView() {
   // ---------------------------------------------------------------- Textos
   function describe({ x, y }) {
     const t = model.at(x, y);
-    const { luts, dffs, brams, ios } = model.plan;
+    const { luts, dffs, brams, dsps, ios } = model.plan;
     const kind = model.kind(x, y);
     if (kind === 'io') {
       const pads = t.ios.map((i) => `${ios[i].pin ?? 'sin pin'} ${ios[i].dir === 'input' ? '→' : '←'} ${portName(ios[i])}`);
       return [`E/S (${x}, ${y})`, pads.length ? pads : ['Sin usar']];
     }
-    if (kind === 'bram') return [`BRAM (${x}, ${y})`, [t.bram === null ? 'Sin usar' : `Memoria ${brams[t.bram].name}`]];
+    if (kind === 'bram') {
+      const shared = model.dspColumns.has(x);
+      return [`${shared ? 'BRAM y DSP' : 'BRAM'} (${x}, ${y})`, [
+        t.bram === null ? (shared ? 'BRAM sin usar' : 'Sin usar') : `Memoria ${brams[t.bram].name}`,
+        ...(shared ? [t.dsp === null ? 'DSP sin usar' : `DSP ${dsps[t.dsp].name}: ${dsps[t.dsp].a.length} × ${dsps[t.dsp].b.length} bits`] : []),
+      ]];
+    }
     if (!t.luts.length && !t.dffs.length) return [`CLB (${x}, ${y})`, ['Sin usar']];
     return [
       `CLB (${x}, ${y}): ${t.luts.length}/4 LUT4, ${t.dffs.length}/4 DFF`,
@@ -276,7 +282,7 @@ export function chipView() {
   function showPath() {
     const t = model.report.timing;
     if (!t.path.length) {
-      pathPanel.replaceChildren(h('p', { class: 'muted' }, 'El diseño no tiene caminos que analizar.'));
+      pathPanel.replaceChildren(h('p', { class: 'muted' }, 'El diseño no tiene caminos que analizar.'), slackRows(t), ...timingAlerts(t));
       return;
     }
     const rows = t.path.map((s, i) =>
@@ -295,7 +301,9 @@ export function chipView() {
     );
     const scroll = pathPanel.scrollTop;
     pathPanel.replaceChildren(
-      h('div', { class: 'path-head' }, h('b', { class: 'mono' }, `${decimal(t.fmax_mhz, 1)} MHz`), h('span', { class: 'muted' }, `${decimal(t.critical_path_ns, 2)} ns · ${t.path_kind}`)),
+      slackRows(t),
+      ...timingAlerts(t),
+      h('div', { class: 'path-head' }, h('h4', {}, 'Camino crítico'), h('span', { class: 'muted' }, `${decimal(t.critical_path_ns, 2)} ns · ${t.path_kind}`)),
       delayBar(t),
       h('div', { class: 'path-cols muted' }, h('span', {}, 'Paso'), h('span', {}, 'Acumulado, ns')),
       h('ol', { class: 'steps' }, rows),
@@ -306,12 +314,18 @@ export function chipView() {
   function showLegend() {
     const ramp = (colours, from, to, name) =>
       h('span', { class: 'key' }, `${name} ${from}`, h('span', { class: 'ramp' }, colours.map((c) => h('i', { style: { background: c } }))), to);
+    const count = (kind) => {
+      const r = state.report?.utilization.find((u) => u.kind === kind);
+      return r ? `${integer(r.used)}/${integer(r.available)}` : '';
+    };
     const mark = (cls, text) => h('span', { class: 'key' }, h('i', { class: `mark ${cls}` }), text);
     legend.replaceChildren(
       ...[
         ramp(OCCUPANCY, '0', '4', 'LUT4 por CLB'),
         mark('dff', dffKey),
-        mark('bram', 'BRAM'),
+        mark('bram', `BRAM ${count('BRAM')}`),
+        state.report?.device.dsp > 0 && mark('dsp', `DSP ${count('DSP')}`),
+        model?.carries.size > 0 && h('span', { class: 'key' }, `Acarreo ${integer(model.carries.size)} bits`),
         mark('in', 'Entrada'),
         mark('out', 'Salida'),
         layers.activity && mark('active', 'Cambió en el último ciclo'),

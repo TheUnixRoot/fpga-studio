@@ -17,6 +17,11 @@
 .use.over .val, .use.over .pct { color: var(--red-tx); }
 .alert { display: flex; gap: 8px; margin-bottom: 8px; padding: 7px 9px; font-size: 12px; border: 1px solid #6b2a2a; border-radius: 4px; background: #251416; }
 .alert .icon { color: var(--red); margin-top: 2px; }
+.alert.warning { margin-top: 8px; border-color: #5f4a1c; background: #221c10; }
+.alert.warning .icon { color: var(--warn); }
+.alert li { overflow-wrap: anywhere; color: var(--tx2); }
+.cdc-ok { display: flex; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--tx2); }
+.cdc-ok .icon { color: var(--ok); margin-top: 2px; }
 
 .fmax { margin-bottom: 8px; }
 .fmax b { font-size: 22px; font-weight: 600; line-height: 1.1; }
@@ -36,6 +41,7 @@
 .facts dt { color: var(--tx2); }
 .facts dt[title]:not([title=""]) { text-decoration: underline dotted #56616d; text-underline-offset: 3px; cursor: help; }
 .facts dd { text-align: right; }
+.facts dd.bad { color: var(--red-tx); }
 
 .filters { display: flex; margin-bottom: 6px; }
 .filters .btn { flex: 1; padding: 0 4px; }

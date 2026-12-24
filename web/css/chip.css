@@ -13,6 +13,7 @@
 .mark { flex: none; width: 9px; height: 9px; }
 .mark.dff { background: #f0e2c0; }
 .mark.bram { background: #45367a; border: 1px solid var(--bram); }
+.mark.dsp { background: #17614c; border: 1px solid #3fbf97; }
 .mark.in { background: #8f9baa; }
 .mark.out { background: #5d6978; }
 .mark.active { background: #a9cdf5; border: 1px solid #fff; }
@@ -27,6 +28,7 @@
 .cell { padding: 8px 0 9px; border-top: 1px solid var(--line); }
 .cell h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 12px; font-weight: 600; }
 .cell h4 span { font-weight: 400; }
+.cell h4.sub { margin: 6px 0 2px; }
 .cell .btn { margin-top: 8px; }
 .net { display: grid; grid-template-columns: 38px minmax(0, 1fr) 16px; gap: 6px; align-items: center; height: 19px; font-size: 12px; }
 .net .role { color: var(--tx3); }
@@ -41,8 +43,10 @@
 .truth tr > :last-child { border-left: 1px solid var(--line); }
 .truth tr.on td:last-child { color: #cfe6ff; font-weight: 600; }
 
-.path-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; }
-.path-head b { font-size: 15px; white-space: nowrap; }
+.path-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; margin: 14px 0 6px; font-size: 12px; }
+.path-head h4 { margin: 0; font-size: 12px; font-weight: 600; }
+.chip-info > .facts { margin-top: 0; }
+.chip-info .alert { margin-top: 10px; }
 .path-cols { display: flex; justify-content: space-between; margin: 10px 0 3px; font-size: 11.5px; }
 .steps { margin: 0 -10px; border-top: 1px solid var(--line-soft); }
 .step {

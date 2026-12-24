@@ -100,6 +100,7 @@ pub fn translate_serde(message: &str) -> String {
     let mut m = m.chars().take(200).collect::<String>();
     for (en, es) in [
         ("missing field", "falta el campo"),
+        ("trailing comma", "sobra la última coma"),
         ("duplicate field", "campo repetido"),
         ("invalid type:", "tipo incorrecto:"),
         ("invalid value:", "valor incorrecto:"),
