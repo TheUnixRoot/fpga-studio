@@ -1,0 +1,11 @@
+[package]
+name = "fpga-core"
+description = "Motor puro de fpga-studio: Verilog -> LUT4/DFF/BRAM -> P&R -> STA -> simulación"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

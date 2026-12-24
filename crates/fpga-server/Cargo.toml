@@ -1,0 +1,24 @@
+[package]
+name = "fpga-server"
+description = "Servidor web embebido y CLI de fpga-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fpga-studio"
+path = "src/main.rs"
+
+[dependencies]
+fpga-core = { path = "../fpga-core" }
+serde.workspace = true
+serde_json.workspace = true
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
+clap = { version = "4", features = ["derive"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

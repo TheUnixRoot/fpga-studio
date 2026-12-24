@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/fpga-core", "crates/fpga-server"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Los simuladores y el P&R son intensivos: optimizamos también en test.
+[profile.dev]
+opt-level = 1
+debug = 1
