@@ -19,7 +19,9 @@ struct Channel {
     index: usize,
 }
 
-/// Memoria circular de muestras empaquetadas a nivel de bit.
+/// Memoria circular de muestras empaquetadas a nivel de bit. Las muestras son siempre de ciclos **consecutivos**:
+/// si entre dos capturas se han ejecutado ciclos sin capturar, la grabación vuelve a empezar. Así ni el visor, que
+/// las dibuja una tras otra, ni el VCD muestran como estable un tramo que nadie ha observado.
 #[derive(Debug, Clone)]
 pub struct Trace {
     channels: Vec<Channel>,
@@ -33,7 +35,7 @@ pub struct Trace {
 /// Últimas muestras de todas las señales, comprimidas por cambios.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TraceWindow {
-    /// Ciclo de cada muestra, en orden creciente.
+    /// Ciclo de cada muestra: consecutivos y crecientes.
     pub cycles: Vec<u64>,
     pub signals: Vec<TraceSignal>,
 }
@@ -83,13 +85,13 @@ impl Trace {
         self.capacity * (self.words_per_sample + 1) * 8
     }
 
-    /// Captura el estado actual. Repetir un ciclo sustituye la última muestra, y retroceder (tras un
-    /// `reset()`) vacía la captura: los ciclos son siempre estrictamente crecientes.
+    /// Captura el estado actual. Repetir un ciclo sustituye la última muestra; retroceder (tras un
+    /// `reset()`) o saltarse alguno descarta las anteriores.
     pub fn record(&mut self, sim: &GateSim) {
         let cycle = sim.cycle();
         match self.cycles.back() {
             Some(&last) if last == cycle => self.drop_last(),
-            Some(&last) if last > cycle => self.clear(),
+            Some(&last) if last.checked_add(1) != Some(cycle) => self.clear(),
             _ => {}
         }
         if self.cycles.len() == self.capacity {
