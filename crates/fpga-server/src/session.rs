@@ -1,29 +1,49 @@
 //! Sesiones de laboratorio: una placa simulada independiente por pestaña o alumno.
 
+use axum::body::Bytes;
 use fpga_core::workbench::Workbench;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Sesiones simultáneas; al superar el máximo se descarta la que lleva más tiempo sin usarse.
 pub const MAX_SESSIONS: usize = 32;
+/// Memoria aproximada de todas las sesiones: unos pocos diseños enormes desalojan a los menos usados.
+const MAX_WEIGHT: usize = 384 << 20;
 
 pub struct Lab {
-    pub bench: Workbench,
+    /// Con cerrojo asíncrono: las peticiones que esperan turno en una sesión no ocupan ningún hilo.
+    pub bench: Arc<tokio::sync::Mutex<Workbench>>,
     /// Informe JSON de la última síntesis, para recuperar la interfaz al recargar la página.
-    pub report: Arc<serde_json::Value>,
+    pub report: Bytes,
+    weight: usize,
+}
+
+impl Lab {
+    pub fn new(bench: Workbench, report: Bytes) -> Self {
+        // La netlist y el P&R en memoria ocupan aproximadamente lo mismo que su JSON.
+        let weight = 2 * report.len() + bench.trace().max_bytes();
+        Lab { bench: Arc::new(tokio::sync::Mutex::new(bench)), report, weight }
+    }
+}
+
+struct Slot {
+    last_use: u64,
+    /// Turno de la petición que lo creó.
+    ticket: u64,
+    lab: Arc<Lab>,
 }
 
 #[derive(Default)]
 struct Inner {
     clock: u64,
-    labs: HashMap<String, (u64, Arc<Mutex<Lab>>)>,
+    labs: HashMap<String, Slot>,
 }
 
 #[derive(Default)]
 pub struct Sessions(Mutex<Inner>);
 
 /// Un `panic` en otra petición no debe inutilizar el servidor: se ignora el envenenamiento.
-pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -32,31 +52,81 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 impl Sessions {
-    pub fn get(&self, id: &str) -> Option<Arc<Mutex<Lab>>> {
+    pub fn get(&self, id: &str) -> Option<Arc<Lab>> {
         let mut inner = lock(&self.0);
         inner.clock += 1;
         let now = inner.clock;
         let slot = inner.labs.get_mut(id)?;
-        slot.0 = now;
-        Some(slot.1.clone())
+        slot.last_use = now;
+        Some(slot.lab.clone())
     }
 
-    pub fn insert(&self, id: &str, lab: Lab) -> Arc<Mutex<Lab>> {
-        let lab = Arc::new(Mutex::new(lab));
+    /// Turno de una petición de síntesis, en orden de llegada.
+    pub fn ticket(&self) -> u64 {
         let mut inner = lock(&self.0);
         inner.clock += 1;
-        let now = inner.clock;
-        inner.labs.insert(id.to_string(), (now, lab.clone()));
-        while inner.labs.len() > MAX_SESSIONS {
-            let Some(oldest) = inner.labs.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| k.clone()) else {
+        inner.clock
+    }
+
+    /// Instala el diseño de la petición `ticket`, salvo que la sesión ya tenga el de otra posterior: las
+    /// síntesis concurrentes pueden terminar en cualquier orden y debe quedar la última pedida.
+    pub fn insert(&self, id: &str, ticket: u64, lab: Lab) {
+        let mut inner = lock(&self.0);
+        inner.clock += 1;
+        let last_use = inner.clock;
+        if inner.labs.get(id).is_some_and(|s| s.ticket > ticket) {
+            return;
+        }
+        inner.labs.insert(id.to_string(), Slot { last_use, ticket, lab: Arc::new(lab) });
+        // El recién llegado es el más reciente: nunca se desaloja a sí mismo.
+        while inner.labs.len() > 1
+            && (inner.labs.len() > MAX_SESSIONS
+                || inner.labs.values().map(|s| s.lab.weight).sum::<usize>() > MAX_WEIGHT)
+        {
+            let Some(oldest) = inner.labs.iter().min_by_key(|(_, s)| s.last_use).map(|(k, _)| k.clone()) else {
                 break;
             };
             inner.labs.remove(&oldest);
         }
-        lab
     }
 
     pub fn count(&self) -> usize {
         lock(&self.0).labs.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpga_core::{device, flow};
+
+    fn lab(weight: usize) -> Lab {
+        let source = "module t(input a, output o); assign o = a; endmodule";
+        let device = device::device("tiny256").expect("chip");
+        let kind = flow::SourceKind::Verilog;
+        let c = flow::compile(flow::CompileRequest { source, kind, pcf: "", device, top: None }).expect("válido");
+        Lab { weight, ..Lab::new(Workbench::new(Arc::new(c)).expect("simulable"), Bytes::new()) }
+    }
+
+    #[test]
+    fn heavy_sessions_evict_the_least_recently_used() {
+        let s = Sessions::default();
+        for id in ["a", "b", "c"] {
+            s.insert(id, s.ticket(), lab(MAX_WEIGHT / 4));
+        }
+        assert!(s.get("a").is_some());
+        s.insert("d", s.ticket(), lab(MAX_WEIGHT / 2));
+        assert_eq!(["a", "b", "c", "d"].map(|id| s.get(id).is_some()), [true, false, true, true]);
+        s.insert("e", s.ticket(), lab(2 * MAX_WEIGHT));
+        assert!(s.count() == 1 && s.get("e").is_some());
+    }
+
+    #[test]
+    fn the_last_requested_design_wins() {
+        let s = Sessions::default();
+        let (first, second) = (s.ticket(), s.ticket());
+        s.insert("a", second, lab(2));
+        s.insert("a", first, lab(1));
+        assert_eq!(s.get("a").map(|l| l.weight), Some(2));
     }
 }

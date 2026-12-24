@@ -152,6 +152,8 @@ impl Router {
     fn connect(&mut self, tree: &mut Vec<TreeNode>, target: u32, crit: u64) {
         self.clock += 1;
         self.heap.clear();
+        // Sembrar la búsqueda con un árbol grande también cuesta, aunque el destino esté al lado.
+        self.expansions += tree.len() as u64 / 4;
         for n in tree.iter() {
             let t = n.tile as usize;
             let g = crit * u64::from(n.depth);

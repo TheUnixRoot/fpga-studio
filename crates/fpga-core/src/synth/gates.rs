@@ -87,6 +87,10 @@ impl Gates {
             eqs: HashMap::new(),
         }
     }
+    #[cfg(test)]
+    pub fn work(&self) -> usize {
+        self.work
+    }
     pub fn charge(&mut self, n: usize) {
         self.work = self.work.saturating_add(n);
     }

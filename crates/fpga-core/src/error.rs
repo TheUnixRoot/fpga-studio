@@ -93,3 +93,73 @@ impl fmt::Display for Diagnostic {
 
 /// Resultado con lista de diagnósticos en caso de error (siempre al menos uno de severidad `Error`).
 pub type DResult<T> = Result<T, Vec<Diagnostic>>;
+
+/// Traduce los mensajes de `serde` (en inglés) que puede provocar una petición mal construida.
+pub fn translate_serde(message: &str) -> String {
+    let m = message.rsplit_once(" at line ").map_or(message, |(m, _)| m);
+    let mut m = m.chars().take(200).collect::<String>();
+    for (en, es) in [
+        ("missing field", "falta el campo"),
+        ("duplicate field", "campo repetido"),
+        ("invalid type:", "tipo incorrecto:"),
+        ("invalid value:", "valor incorrecto:"),
+        ("invalid digit found in string", "no es un número entero válido"),
+        ("cannot parse integer from empty string", "falta el número"),
+        ("number too large to fit in target type", "número demasiado grande"),
+        (", expected one of ", ", se esperaba "),
+        (", expected ", ", se esperaba "),
+        ("a string", "una cadena"),
+        ("a boolean", "true o false"),
+        ("integer ", "el entero "),
+        ("floating point ", "el decimal "),
+        ("string ", "la cadena "),
+        ("boolean ", "el booleano "),
+        ("sequence", "una lista"),
+        ("struct ", "un objeto "),
+        ("map", "un objeto"),
+        ("unknown variant", "valor desconocido:"),
+        ("invalid length", "número de elementos incorrecto:"),
+    ] {
+        m = m.replacen(en, es, 1);
+    }
+    // Lo que se esperaba, sin nombres internos.
+    if let Some((found, expected)) = m.split_once("se esperaba ") {
+        let expected = match expected.split(' ').next().unwrap_or("") {
+            "u8" => "un entero de 0 a 255",
+            "u16" => "un entero de 0 a 65535",
+            "u32" | "u64" | "usize" => "un entero positivo",
+            _ if expected.starts_with("un objeto ") => "un objeto",
+            _ => expected,
+        };
+        m = format!("{found}se esperaba {expected}");
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::translate_serde;
+
+    #[test]
+    fn serde_messages_are_translated() {
+        for (en, es) in [
+            (
+                "invalid value: integer `-1`, expected u16 at line 1 column 9",
+                "valor incorrecto: el entero `-1`, se esperaba un entero de 0 a 65535",
+            ),
+            (
+                "invalid type: null, expected struct SynthReq at line 1 column 4",
+                "tipo incorrecto: null, se esperaba un objeto",
+            ),
+            (
+                "invalid length 0, expected struct SynthReq with 6 elements",
+                "número de elementos incorrecto: 0, se esperaba un objeto",
+            ),
+            ("unknown variant `z`, expected one of `a`, `b`", "valor desconocido: `z`, se esperaba `a`, `b`"),
+            ("missing field `source`", "falta el campo `source`"),
+            ("samples: invalid digit found in string", "samples: no es un número entero válido"),
+        ] {
+            assert_eq!(translate_serde(en), es);
+        }
+    }
+}

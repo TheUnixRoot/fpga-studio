@@ -28,6 +28,8 @@ const MAX_WORK: usize = 20_000_000;
 const DECLARE_COST: usize = 20;
 const WIDE: usize = 32;
 const MAX_NAME_BYTES: usize = 32 << 20;
+/// Longitud de un nombre jerárquico completo: aparece en cada celda, net y ruta del informe.
+const MAX_PATH: usize = 512;
 const MAX_MEMORY_WORDS: usize = 1 << 21;
 const MAX_GENERATE_ITERATIONS: usize = 65_536;
 
@@ -311,6 +313,9 @@ impl<'a, 's> Elab<'a, 's, '_> {
         Ok(self.scopes.len() - 1)
     }
     fn count_name(&mut self, len: usize, loc: Loc) -> R<()> {
+        if len > MAX_PATH {
+            return self.limit(format!("nombre jerárquico de más de {MAX_PATH} caracteres"), loc);
+        }
         self.name_bytes += len;
         if self.name_bytes > MAX_NAME_BYTES {
             return self.limit("los nombres jerárquicos ocupan demasiada memoria", loc);

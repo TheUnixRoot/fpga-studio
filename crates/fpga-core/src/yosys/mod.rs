@@ -20,7 +20,7 @@ mod memory;
 mod tests;
 
 use crate::design::limits;
-use crate::error::{DResult, Diagnostic, Loc, Stage};
+use crate::error::{translate_serde, DResult, Diagnostic, Loc, Stage};
 use crate::logic::{LPort, Lit, LogicDesign};
 use crate::netlist::PortDir;
 use json::{Bit, Cell, Dir, Module, Root};
@@ -523,16 +523,14 @@ fn parse(json: &str) -> Result<Root, Diagnostic> {
     }
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     serde_json::from_str(json).map_err(|e| {
-        let (code, what) = match e.classify() {
-            serde_json::error::Category::Data => {
-                ("JSON_FORMAT", "el JSON no tiene la estructura de una netlist de Yosys (`write_json`)")
-            }
-            _ => ("SYNTAX", "JSON mal formado"),
+        let (code, msg) = if e.is_data() {
+            let what = "el JSON no tiene la estructura de una netlist de Yosys (`write_json`)";
+            ("JSON_FORMAT", format!("{what}: {}", translate_serde(&e.to_string())))
+        } else {
+            ("SYNTAX", if e.is_eof() { "JSON incompleto" } else { "JSON mal formado" }.to_string())
         };
-        let detail = e.to_string();
-        let detail = detail.rsplit_once(" at line ").map_or(detail.as_str(), |(d, _)| d);
         let loc = Loc::new(u32::try_from(e.line()).unwrap_or(0), u32::try_from(e.column()).unwrap_or(0));
-        Diagnostic::error(Stage::Yosys, code, format!("{what}: {}", clip(detail, 256)), loc)
+        Diagnostic::error(Stage::Yosys, code, msg, loc)
     })
 }
 

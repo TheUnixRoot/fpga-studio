@@ -276,7 +276,8 @@ fn parse_set_io(words: &[(u32, &str)], line: u32) -> Result<PcfEntry, Diagnostic
         Some((hi, lo)) => {
             let n = u64::from(hi.abs_diff(lo)) + 1;
             if n != pins.len() as u64 {
-                let msg = format!("'{}' tiene {n} bits pero '{}' son {} pines", quote(port.1), pin.1, pins.len());
+                let msg =
+                    format!("'{}' tiene {n} bits pero '{}' son {} pines", quote(port.1), quote(pin.1), pins.len());
                 return Err(Diagnostic::error(Stage::Pcf, "PCF_WIDTH", msg, Loc::new(line, port.0)));
             }
             Some(range(hi, lo).collect())
@@ -295,6 +296,7 @@ pub fn parse_pcf(text: &str) -> DResult<Pcf> {
         let msg = format!("el fichero de pines supera el máximo de {} KiB", MAX_PCF_BYTES / 1024);
         return Err(vec![Diagnostic::error(Stage::Pcf, "PCF_SYNTAX", msg, Loc::default())]);
     }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut pcf = Pcf::default();
     let mut diags = Vec::new();
     let mut port_lines: HashMap<(String, Option<u32>), u32> = HashMap::new();

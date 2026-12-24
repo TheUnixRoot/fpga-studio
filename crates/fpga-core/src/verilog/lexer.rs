@@ -258,6 +258,8 @@ fn is_ident_char(c: char) -> bool {
 /// Devuelve siempre al menos el token `Eof`. Los errores quedan en `diags`.
 pub fn tokenize<'s>(src: &'s str, diags: &mut Diags) -> Vec<Token<'s>> {
     let mut lx = Lexer { diags, out: Vec::new(), macros: HashMap::new(), conds: Vec::new(), expanded: 0 };
+    // La marca de orden de bytes de los editores de Windows no cuenta como columna.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut cur = Cursor { text: src, pos: 0, at: Loc::new(1, 1), fixed: false };
     lx.run(&mut cur, 0);
     if let Some(c) = lx.conds.last() {
@@ -384,8 +386,12 @@ impl<'s> Lexer<'s, '_> {
             cur.skip(op.len());
             self.push(Tok::Op(op), loc);
         } else {
-            cur.bump();
-            self.error("SYNTAX", format!("carácter inesperado {c:?}"), loc);
+            // Un identificador con tildes o eñes daría un error por cada letra: se consume entero.
+            let accented = c.is_alphabetic();
+            cur.take_while(|x| x == c || accented && (is_ident_char(x) || x.is_alphabetic()));
+            let hint =
+                if accented { "; los nombres solo admiten letras sin tilde ni eñe, dígitos y '_'" } else { "" };
+            self.error("SYNTAX", format!("carácter inesperado {c:?}{hint}"), loc);
         }
     }
 

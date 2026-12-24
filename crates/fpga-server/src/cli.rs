@@ -1,6 +1,7 @@
 //! Línea de comandos: `serve` (por defecto), `synth` y `sim`.
 
 use crate::{api, view};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fpga_core::device::{self, Device};
 use fpga_core::error::Diagnostic;
@@ -8,6 +9,7 @@ use fpga_core::flow::{self, CompileRequest, Compiled, SourceKind};
 use fpga_core::softcore_asm::{self, Isa};
 use fpga_core::workbench::Workbench;
 use serde_json::json;
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -148,7 +150,10 @@ impl From<String> for Failure {
 }
 
 pub fn run() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => return usage(&e),
+    };
     match cli.command.unwrap_or(Command::Serve(ServeArgs::default())) {
         Command::Serve(a) => report(serve(a), false),
         Command::Synth(a) => {
@@ -169,13 +174,90 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// Argumentos incorrectos (código 2), ayuda o versión (código 0).
+fn usage(e: &clap::Error) -> ExitCode {
+    if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
+        let _ = e.print();
+        return ExitCode::SUCCESS;
+    }
+    let get = |k| match e.get(k) {
+        Some(ContextValue::String(s)) => s.clone(),
+        Some(ContextValue::Strings(v)) => v.join(", "),
+        Some(ContextValue::StyledStrs(v)) => v.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+        Some(v) => v.to_string(),
+        None => String::new(),
+    };
+    let (arg, value) = (get(ContextKind::InvalidArg), get(ContextKind::InvalidValue));
+    let mut message = match e.kind() {
+        ErrorKind::UnknownArgument => format!("argumento desconocido '{arg}'"),
+        ErrorKind::InvalidSubcommand => format!("orden desconocida '{}'", get(ContextKind::InvalidSubcommand)),
+        ErrorKind::MissingRequiredArgument => format!("falta {arg}"),
+        ErrorKind::ArgumentConflict => format!("'{arg}' está repetido o es incompatible con otro argumento"),
+        ErrorKind::InvalidValue if value.is_empty() => format!("falta el valor de '{arg}'"),
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => format!("valor '{value}' no válido para '{arg}'"),
+        ErrorKind::InvalidUtf8 => "un argumento no es texto UTF-8".to_string(),
+        _ => "argumentos no válidos".to_string(),
+    };
+    let valid = get(ContextKind::ValidValue);
+    if !valid.is_empty() {
+        message += &format!(" (use {valid})");
+    } else if arg.starts_with("--cycles") {
+        message += &format!(" (use 0 a {MAX_CLI_CYCLES})");
+    } else if arg.starts_with("--port") {
+        message += " (use 0 a 65535)";
+    } else if let Some(detail) = std::error::Error::source(e) {
+        message += &format!(": {}", fpga_core::error::translate_serde(&detail.to_string()));
+    }
+    let json = std::env::args_os().any(|a| a == "--json");
+    if !json {
+        message += "\nUse --help para ver las opciones";
+    }
+    report(Err(message.into()), json);
+    ExitCode::from(2)
+}
+
+/// Escribe en la salida estándar. Que el lector cierre antes (`| head -1`) no es un error.
+fn emit(text: &str) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
+            Err(format!("no se puede escribir la salida: {}", explain(&e)).into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `eprintln!` entra en pánico si la salida de error está cerrada; aquí simplemente se pierde el mensaje.
+fn warn(text: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Descripción en español de los errores habituales del sistema.
+fn explain(e: &io::Error) -> String {
+    use io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => "no existe".into(),
+        K::PermissionDenied => "permiso denegado".into(),
+        K::AddrInUse => "el puerto ya está en uso (pruebe otro con --port)".into(),
+        K::AddrNotAvailable => "esa dirección no pertenece a este equipo".into(),
+        K::IsADirectory => "es un directorio".into(),
+        K::NotADirectory => "la ruta no es un directorio".into(),
+        K::StorageFull => "no queda espacio en el disco".into(),
+        K::ReadOnlyFilesystem => "el sistema de archivos es de solo lectura".into(),
+        _ => e.to_string(),
+    }
+}
+
 fn report(r: Result<(), Failure>, json: bool) -> ExitCode {
     let Err(f) = r else { return ExitCode::SUCCESS };
     if json {
-        println!("{:#}", json!({ "ok": false, "error": f.message, "diagnostics": f.diagnostics }));
+        let text = format!("{:#}\n", json!({ "ok": false, "error": f.message, "diagnostics": f.diagnostics }));
+        if let Err(f) = emit(&text) {
+            warn(format_args!("error: {}", f.message));
+        }
     } else {
-        f.diagnostics.iter().for_each(|d| eprintln!("{d}"));
-        eprintln!("error: {}", f.message);
+        f.diagnostics.iter().for_each(warn);
+        warn(format_args!("error: {}", f.message));
     }
     ExitCode::FAILURE
 }
@@ -190,12 +272,32 @@ fn on_big_stack(f: impl FnOnce() -> Result<(), Failure> + Send + 'static) -> Res
 }
 
 fn read(path: &Path) -> Result<String, Failure> {
-    let ctx = |e: std::io::Error| Failure::from(format!("no se puede leer '{}': {e}", path.display()));
-    let meta = std::fs::metadata(path).map_err(ctx)?;
-    if meta.len() > MAX_FILE {
+    let ctx = |e: io::Error| Failure::from(format!("no se puede leer '{}': {}", path.display(), explain(&e)));
+    // En Windows abrir un directorio da «acceso denegado», que despista.
+    if std::fs::metadata(path).map_err(ctx)?.is_dir() {
+        return Err(format!("no se puede leer '{}': es un directorio", path.display()).into());
+    }
+    // El tamaño se limita al leer: las tuberías y los dispositivos no lo anuncian.
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(ctx)?.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(ctx)?;
+    if bytes.len() as u64 > MAX_FILE {
         return Err(format!("'{}' supera el máximo de {} MB", path.display(), MAX_FILE >> 20).into());
     }
-    std::fs::read_to_string(path).map_err(ctx)
+    decode(bytes).ok_or_else(|| format!("'{}' no es un archivo de texto", path.display()).into())
+}
+
+/// Texto de un archivo en UTF-8, UTF-16 con marca (PowerShell) o Latin-1 (editores antiguos de Windows).
+fn decode(bytes: Vec<u8>) -> Option<String> {
+    let utf16 = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes[2..].chunks_exact(2).map(|c| unit([c[0], c[1]]));
+        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    };
+    let text: String = match bytes.as_slice() {
+        [0xff, 0xfe, ..] => utf16(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => utf16(u16::from_be_bytes),
+        _ => String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect()),
+    };
+    (!text.contains('\0')).then_some(text)
 }
 
 fn compile(a: &DesignArgs) -> Result<Compiled, Failure> {
@@ -210,12 +312,11 @@ fn compile(a: &DesignArgs) -> Result<Compiled, Failure> {
 fn synth(a: &SynthArgs) -> Result<(), Failure> {
     let c = compile(&a.design)?;
     if a.design.json {
-        println!("{:#}", view::summary(&c));
+        emit(&format!("{:#}\n", view::summary(&c)))
     } else {
-        c.diagnostics.iter().for_each(|d| eprintln!("{d}"));
-        print!("{}", view::summary_text(&c));
+        c.diagnostics.iter().for_each(warn);
+        emit(&view::summary_text(&c))
     }
-    Ok(())
 }
 
 fn sim(a: &SimArgs) -> Result<(), Failure> {
@@ -244,18 +345,19 @@ fn sim(a: &SimArgs) -> Result<(), Failure> {
     bench.set_inputs(Some(a.switches), Some(a.buttons as u8), None).map_err(err)?;
     bench.step(a.cycles, &mut || true).map_err(err)?;
     if let Some(p) = &a.vcd {
-        std::fs::write(p, bench.vcd()).map_err(|e| format!("no se puede escribir '{}': {e}", p.display()))?;
+        std::fs::write(p, bench.vcd())
+            .map_err(|e| format!("no se puede escribir '{}': {}", p.display(), explain(&e)))?;
     }
     if a.design.json {
-        println!("{:#}", view::sim_result(&bench));
+        emit(&format!("{:#}\n", view::sim_result(&bench)))
     } else {
-        bench.compiled().diagnostics.iter().for_each(|d| eprintln!("{d}"));
-        print!("{}", view::sim_text(&bench));
+        bench.compiled().diagnostics.iter().for_each(warn);
+        let mut text = view::sim_text(&bench);
         if let Some(p) = &a.vcd {
-            println!("Ondas guardadas en {}", p.display());
+            text += &format!("Ondas guardadas en {}\n", p.display());
         }
+        emit(&text)
     }
-    Ok(())
 }
 
 fn serve(a: ServeArgs) -> Result<(), Failure> {
@@ -267,15 +369,15 @@ fn serve(a: ServeArgs) -> Result<(), Failure> {
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind((a.host.as_str(), a.port))
             .await
-            .map_err(|e| format!("no se puede escuchar en {}:{}: {e}", a.host, a.port))?;
+            .map_err(|e| format!("no se puede escuchar en {}:{}: {}", a.host, a.port, explain(&e)))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let shown = if addr.ip().is_unspecified() { SocketAddr::from(([127, 0, 0, 1], addr.port())) } else { addr };
         let url = format!("http://{shown}/");
-        println!("fpga-studio {} escuchando en {url}", env!("CARGO_PKG_VERSION"));
+        emit(&format!("fpga-studio {} escuchando en {url}\n", env!("CARGO_PKG_VERSION")))?;
         if a.open {
             open_browser(&url);
         }
-        axum::serve(listener, api::router())
+        axum::serve(crate::net::Guarded::new(listener), api::router())
             .with_graceful_shutdown(async {
                 shutdown_signal().await;
                 // Las conexiones keep-alive del navegador no deben retrasar la salida.
@@ -317,12 +419,11 @@ fn open_browser(url: &str) {
         ("xdg-open", &[])
     };
     if std::process::Command::new(cmd).args(args).arg(url).spawn().is_err() {
-        eprintln!("aviso: no se ha podido abrir el navegador; visite {url}");
+        warn(format_args!("aviso: no se ha podido abrir el navegador; visite {url}"));
     }
 }
 
 fn healthcheck(port: u16) -> bool {
-    use std::io::{Read, Write};
     use std::time::Duration;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
@@ -336,4 +437,22 @@ fn healthcheck(port: u16) -> bool {
     }
     let mut head = [0u8; 12];
     s.read_exact(&mut head).is_ok() && &head == b"HTTP/1.1 200"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_windows_text_files() {
+        let text = "// año\r\nmodule m;";
+        let le = [0xff, 0xfe].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let be = [0xfe, 0xff].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        let latin1 = text.chars().map(|c| c as u8).collect();
+        for bytes in [text.as_bytes().to_vec(), le, be, latin1] {
+            assert_eq!(decode(bytes).as_deref(), Some(text));
+        }
+        assert_eq!(decode(b"\x7fELF\0\0".to_vec()), None);
+        assert_eq!(decode(vec![0xff, 0xfe, 0x41]).as_deref(), Some(""));
+    }
 }

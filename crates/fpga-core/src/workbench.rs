@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 /// Muestras que conserva el analizador lógico.
 pub const TRACE_DEPTH: usize = 4096;
-/// Bits totales de la captura; los diseños con muchísimas señales guardan menos ciclos.
-const TRACE_BITS: usize = 64 * 1024 * 1024;
+/// Tamaño total de la captura: cada muestra cuesta sus bits más un fijo por señal (lo que ocupa al
+/// exportarla). Los diseños con muchísimas señales guardan menos ciclos.
+const TRACE_BITS: usize = 16 * 1024 * 1024;
+const TRACE_SIGNAL_COST: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct Workbench {
@@ -27,8 +29,8 @@ impl Workbench {
         let sim = GateSim::new(compiled.netlist.clone(), Some(&clocks))?;
         let signals: Vec<(String, u32)> =
             compiled.netlist.signals.iter().map(|s| (s.name.clone(), s.bits.len() as u32)).collect();
-        let bits: usize = signals.iter().map(|s| s.1 as usize).sum::<usize>().max(1);
-        let mut trace = Trace::new(signals, TRACE_DEPTH.min(TRACE_BITS / bits));
+        let cost: usize = signals.iter().map(|s| s.1 as usize + TRACE_SIGNAL_COST).sum::<usize>().max(1);
+        let mut trace = Trace::new(signals, TRACE_DEPTH.min(TRACE_BITS / cost));
         trace.set_clocks(&clocks);
         let mut w = Workbench { compiled, sim, board: BoardState::default(), trace };
         w.refresh()?;
@@ -77,11 +79,11 @@ impl Workbench {
         self.refresh()
     }
 
-    /// Avanza hasta `cycles` ciclos mientras `keep_going` lo permita (se consulta cada 64 ciclos).
-    /// Devuelve los ciclos ejecutados.
+    /// Avanza hasta `cycles` ciclos mientras `keep_going` lo permita. Se consulta tras cada ciclo: en un
+    /// contador de rizado enorme uno solo puede costar milisegundos. Devuelve los ciclos ejecutados.
     pub fn step(&mut self, cycles: u64, keep_going: &mut dyn FnMut() -> bool) -> Result<u64, SimError> {
         for i in 0..cycles {
-            if i % 64 == 63 && !keep_going() {
+            if i > 0 && !keep_going() {
                 return Ok(i);
             }
             self.sim.step()?;

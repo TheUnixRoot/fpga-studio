@@ -15,6 +15,9 @@ use crate::techmap::Goal;
 use crate::{verilog, yosys};
 use std::sync::Arc;
 
+/// Exceso de LUT4 (en veces la capacidad) a partir del cual remapear por área no puede salvar el diseño.
+const AREA_RESCUE: usize = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Verilog,
@@ -125,8 +128,10 @@ pub fn compile(req: CompileRequest<'_>) -> Result<Compiled, FlowError> {
     let FrontEnd { design, lowered } = front_end(req.source, req.kind, req.top)?;
     let mut goal = Goal::Speed;
     let mut out = lowered.map(goal).map_err(|e| [lowered.diagnostics.clone(), e].concat())?;
-    // Si solo sobran LUT4, se intenta un mapeo que sacrifica velocidad por área.
-    if out.netlist.luts.len() > req.device.lut4 {
+    // Si solo sobran LUT4, y no tantas que sea inútil, se intenta un mapeo que sacrifica velocidad por área.
+    let only_luts =
+        pnr::utilization(&out.netlist, req.device).resources.iter().all(|r| !r.overflow || r.kind == "LUT4");
+    if only_luts && (req.device.lut4 + 1..=AREA_RESCUE * req.device.lut4).contains(&out.netlist.luts.len()) {
         if let Ok(small) = lowered.map(Goal::Area) {
             if small.netlist.luts.len() < out.netlist.luts.len() {
                 (out, goal) = (small, Goal::Area);
@@ -135,8 +140,21 @@ pub fn compile(req: CompileRequest<'_>) -> Result<Compiled, FlowError> {
     }
     let SynthOutput { netlist, mut diagnostics, stats } = out;
 
+    if netlist.hidden_signals > 0 {
+        diagnostics.push(Diagnostic::info(
+            Stage::Synth,
+            "SIGNALS_HIDDEN",
+            format!(
+                "El analizador lógico muestra las primeras {} señales; quedan fuera otras {}",
+                netlist.signals.len(),
+                netlist.hidden_signals
+            ),
+            Loc::default(),
+        ));
+    }
+
     let auto;
-    let pcf_text = if req.pcf.trim().is_empty() {
+    let pcf_text = if req.pcf.trim_start_matches('\u{feff}').trim().is_empty() {
         auto = board::auto_pcf(&netlist.ports);
         diagnostics.push(Diagnostic::info(
             Stage::Pcf,

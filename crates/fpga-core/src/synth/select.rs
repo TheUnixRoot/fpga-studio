@@ -95,7 +95,7 @@ impl Switch {
 
     /// `case` con patrones constantes. `subject.len() <= 64`.
     pub fn from_cubes(g: &mut Gates, subject: &[Lit], cubes: &[Cube], n: usize) -> Self {
-        let tree = build_tree(subject, cubes, n as u32);
+        let tree = build_tree(g, subject, cubes, n as u32);
         let mut per_arm: Vec<Vec<Lit>> = vec![Vec::new(); n];
         for c in cubes {
             let bits: Vec<Lit> = (0..subject.len())
@@ -120,6 +120,9 @@ impl Switch {
             cubes.iter().for_each(|c| of_arm[c.arm as usize].push(*c));
             let overlap = |i: usize, j: usize| of_arm[i].iter().any(|x| of_arm[j].iter().any(|y| x.overlaps(y)));
             let pairwise = n <= MAX_PAIRWISE && cubes.len() <= MAX_PAIRWISE_CUBES;
+            if pairwise {
+                g.charge(cubes.len() * cubes.len() / 8);
+            }
             priority(g, &conds, pairwise.then_some(overlap))
         };
         if let Some(t) = &tree {
@@ -178,10 +181,12 @@ struct TreeBuilder<'a> {
     work: usize,
 }
 
-fn build_tree(subject: &[Lit], cubes: &[Cube], default: u32) -> Option<Vec<TNode>> {
+fn build_tree(g: &mut Gates, subject: &[Lit], cubes: &[Cube], default: u32) -> Option<Vec<TNode>> {
     let mut t = TreeBuilder { subject, cubes, default, nodes: Vec::new(), unique: HashMap::new(), work: 0 };
-    t.build((0..cubes.len() as u32).collect(), u64::MAX)?;
-    Some(t.nodes)
+    let root = t.build((0..cubes.len() as u32).collect(), u64::MAX);
+    // También se paga el árbol abandonado: miles de `case` con muchos comodines tardarían minutos.
+    g.charge(t.work / 4);
+    root.map(|_| t.nodes)
 }
 
 impl TreeBuilder<'_> {
@@ -591,4 +596,31 @@ fn dedup(classes: Vec<Class>) -> Vec<Class> {
 pub(super) fn constant_cube(arm: usize, pattern: &[Lit], mask: Option<u64>) -> Option<Cube> {
     let full = if pattern.len() >= 64 { u64::MAX } else { (1u64 << pattern.len()) - 1 };
     const_u64(pattern).map(|value| Cube { arm: arm as u32, value, mask: mask.unwrap_or(full) & full })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Con comodines dispersos el árbol se abandona a medio construir, y ese trabajo también cuenta: miles
+    /// de `casez` así tardaban 18 s sin llegar al límite.
+    #[test]
+    fn abandoned_trees_are_charged() {
+        let subject: Vec<Lit> = (0..16).map(|i| Lit::new(i + 1, false)).collect();
+        let mut x = 1u64;
+        let mut random = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x >> 48
+        };
+        let cubes: Vec<Cube> = (0..500)
+            .map(|arm| {
+                let mask = random();
+                Cube { arm, value: random() & mask, mask }
+            })
+            .collect();
+        let mut g = Gates::new();
+        let before = g.work();
+        assert!(build_tree(&mut g, &subject, &cubes, 500).is_none());
+        assert!(g.work() - before > 10 * cubes.len(), "{}", g.work() - before);
+    }
 }

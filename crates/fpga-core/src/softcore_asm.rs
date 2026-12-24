@@ -593,6 +593,11 @@ fn arm_disassemble(w: u32, addr: u32) -> Option<String> {
 
 // ------------------------------------------------------------------------------------------- Interfaz
 
+/// Los editores de Windows anteponen una marca invisible que contaría como columna o como palabra.
+fn without_bom(src: &str) -> &str {
+    src.strip_prefix('\u{feff}').unwrap_or(src)
+}
+
 fn check_size(src: &str) -> DResult<()> {
     if src.len() > MAX_ASM_BYTES {
         let msg = format!("el programa supera el máximo de {} KiB de texto", MAX_ASM_BYTES / 1024);
@@ -617,9 +622,14 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
     let mut stmts: Vec<Stmt> = Vec::new();
     // Primera pasada: etiquetas y direcciones. `count` no puede desbordar: el fuente está acotado.
     let mut count = 0usize;
-    for (line, text) in (1u32..).zip(src.lines()) {
+    for (line, text) in (1u32..).zip(without_bom(src).lines()) {
         let mut toks = lex(strip_comment(isa, text));
-        while let [Token { tok: first, col }, Token { tok: Tok::Punct(':'), .. }, ..] = toks[..] {
+        // Miles de etiquetas en una línea: se avanza un índice en vez de vaciar el vector por delante.
+        let mut skip = 0;
+        while let [Token { tok: first, col }, Token { tok: Tok::Punct(':'), .. }, ..] = toks[skip..] {
+            if diags.len() >= MAX_DIAGS {
+                break;
+            }
             match first {
                 Tok::Word(name) if !name.starts_with(['$', '.']) => {
                     if let Some(prev) = label_lines.insert(name, line) {
@@ -631,8 +641,9 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
                 }
                 _ => diags.push(err("ASM_SYNTAX", line, col, "nombre de etiqueta no válido")),
             }
-            toks.drain(..2);
+            skip += 2;
         }
+        toks.drain(..skip);
         let Some(first) = toks.first() else { continue };
         let is_data = matches!(first.tok, Tok::Word(w) if w.eq_ignore_ascii_case(".word"));
         let commas = toks.iter().filter(|t| t.tok == Tok::Punct(',')).count();
@@ -708,7 +719,7 @@ pub fn parse_hex(src: &str, max_words: usize) -> DResult<Program> {
     check_size(src)?;
     let mut prog = Program::default();
     let mut diags = Vec::new();
-    'lines: for (line, text) in (1u32..).zip(src.lines()) {
+    'lines: for (line, text) in (1u32..).zip(without_bom(src).lines()) {
         let cut = ["#", "//", ";"].iter().filter_map(|m| text.find(m)).min().unwrap_or(text.len());
         let mut col = 1u32;
         for raw in text[..cut].split(|c: char| c.is_whitespace() || c == ',') {

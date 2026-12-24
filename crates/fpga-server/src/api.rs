@@ -2,39 +2,69 @@
 //!
 //! Todas las respuestas de error son JSON: `{ "ok": false, "error": "...", "diagnostics": [...] }`.
 
-use crate::session::{lock, valid_id, Lab, Sessions};
+use crate::body::{Budget, Input};
+use crate::pool::{Pool, PoolError};
+use crate::session::{valid_id, Lab, Sessions};
 use crate::{assets, view};
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use fpga_core::error::translate_serde;
 use fpga_core::error::Diagnostic;
 use fpga_core::flow::{self, CompileRequest, FlowError, SourceKind};
 use fpga_core::workbench::Workbench;
 use fpga_core::{device, examples, softcore_asm};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 
-/// Tamaño máximo de una petición (los JSON de Yosys son voluminosos).
+/// Tamaño máximo de una petición de síntesis (los JSON de Yosys son voluminosos).
 const MAX_BODY: usize = 20 * 1024 * 1024;
+/// Tamaño máximo de las demás peticiones: sobra para el programa ensamblador más largo.
+const MAX_SMALL_BODY: usize = 2 * 1024 * 1024;
 /// Ciclos máximos por petición `/api/sim/step`.
 pub const MAX_CYCLES: u64 = 100_000;
 /// Tiempo máximo de simulación por petición; si se agota se devuelve lo avanzado.
 const STEP_BUDGET: Duration = Duration::from_millis(1500);
-/// Trabajos pesados simultáneos.
-const MAX_JOBS: usize = 4;
+/// Con otras simulaciones en cola el turno se acorta para que todas las placas avancen, hasta este mínimo.
+const MIN_STEP_BUDGET: Duration = Duration::from_millis(50);
+/// Peticiones en cola a partir de las que se responde «servidor saturado». La de síntesis es por hueco:
+/// la espera debe quedar por debajo del plazo de inactividad de la conexión.
+const SYNTH_QUEUE_PER_SLOT: usize = 16;
+const MAX_SIM_QUEUE: usize = 256;
 
 pub struct AppState {
     sessions: Sessions,
-    jobs: Semaphore,
+    pub(crate) bodies: Budget,
+    /// Síntesis: hasta varios segundos de CPU cada una.
+    synth: Pool,
+    /// `/api/sim/step`: hasta `STEP_BUDGET`.
+    step: Pool,
+    /// Lo demás: milisegundos.
+    quick: Pool,
 }
 
-type Shared = Arc<AppState>;
+impl AppState {
+    fn new() -> Self {
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        // Siempre queda un núcleo para las placas; el tope limita la memoria.
+        let synths = cores.saturating_sub(1).clamp(1, 6);
+        AppState {
+            sessions: Sessions::default(),
+            bodies: Budget::default(),
+            synth: Pool::new(synths, synths * SYNTH_QUEUE_PER_SLOT),
+            step: Pool::new(cores.clamp(2, 8), MAX_SIM_QUEUE),
+            quick: Pool::new(4, MAX_SIM_QUEUE),
+        }
+    }
+}
+
+pub(crate) type Shared = Arc<AppState>;
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -43,11 +73,17 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         ApiError { status, body: json!({ "ok": false, "error": message.into(), "diagnostics": [] }) }
     }
-    fn bad(message: impl Into<String>) -> Self {
+    pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+    pub(crate) fn internal() -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Error interno del simulador")
+    }
+    pub(crate) fn busy() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "El servidor está saturado: espera unos segundos y repite")
     }
     fn diagnostics(title: &str, diags: &[Diagnostic]) -> Self {
         let first = diags.iter().find(|d| d.is_error());
@@ -66,16 +102,20 @@ impl From<FlowError> for ApiError {
     }
 }
 
-impl From<JsonRejection> for ApiError {
-    fn from(e: JsonRejection) -> Self {
-        let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE { e.status() } else { StatusCode::BAD_REQUEST };
-        Self::new(status, format!("Petición JSON no válida: {}", e.body_text()))
+impl From<PoolError> for ApiError {
+    fn from(e: PoolError) -> Self {
+        match e {
+            PoolError::Busy => Self::busy(),
+            PoolError::Crashed => Self::internal(),
+        }
     }
 }
 
 impl From<QueryRejection> for ApiError {
     fn from(e: QueryRejection) -> Self {
-        Self::bad(format!("Parámetros no válidos: {}", e.body_text()))
+        let detail = e.body_text();
+        let detail = detail.strip_prefix("Failed to deserialize query string: ").unwrap_or(&detail);
+        Self::bad(format!("Parámetros de la URL no válidos: {}", translate_serde(detail)))
     }
 }
 
@@ -85,11 +125,26 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult = Result<Json<Value>, ApiError>;
-type Body<T> = Result<Json<T>, JsonRejection>;
+type ApiResult = Result<Encoded, ApiError>;
+type Small<T> = Input<T, MAX_SMALL_BODY>;
+
+/// JSON ya serializado por el hilo de trabajo: hacerlo en el reactor detendría a las demás conexiones.
+struct Encoded(Bytes);
+
+impl Encoded {
+    fn new(v: &Value) -> Result<Self, ApiError> {
+        serde_json::to_vec(v).map(|b| Encoded(b.into())).map_err(|_| ApiError::internal())
+    }
+}
+
+impl IntoResponse for Encoded {
+    fn into_response(self) -> Response {
+        ([(header::CONTENT_TYPE, "application/json")], self.0).into_response()
+    }
+}
 
 pub fn router() -> Router {
-    let state: Shared = Arc::new(AppState { sessions: Sessions::default(), jobs: Semaphore::new(MAX_JOBS) });
+    let state: Shared = Arc::new(AppState::new());
     let api = Router::new()
         .route("/health", get(health))
         .route("/devices", get(devices))
@@ -109,7 +164,6 @@ pub fn router() -> Router {
     Router::new()
         .nest("/api", api)
         .fallback(get(assets::serve))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(state)
 }
@@ -124,18 +178,9 @@ async fn security_headers(mut r: Response) -> Response {
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'",
         ),
     );
-    r
-}
-
-/// Ejecuta trabajo de CPU fuera del reactor. Un `panic` se convierte en un 500 con JSON.
-async fn heavy<T: Send + 'static>(
-    st: &Shared,
-    f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
-) -> Result<T, ApiError> {
-    let internal = |_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Error interno del simulador");
-    let permit = st.jobs.acquire().await.map_err(|_| internal(()))?;
-    let r = tokio::task::spawn_blocking(f).await.map_err(|_| internal(()))?;
-    drop(permit);
+    // Ni las respuestas de la API ni la interfaz se comparten con otras páginas; el estado no se guarda.
+    h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     r
 }
 
@@ -148,7 +193,7 @@ fn session_id(id: &Option<String>) -> Result<String, ApiError> {
     }
 }
 
-fn find_lab(st: &Shared, id: &Option<String>) -> Result<Arc<Mutex<Lab>>, ApiError> {
+fn find_lab(st: &Shared, id: &Option<String>) -> Result<Arc<Lab>, ApiError> {
     st.sessions
         .get(&session_id(id)?)
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Todavía no hay ningún diseño sintetizado en esta sesión"))
@@ -181,8 +226,7 @@ struct SynthReq {
     session: Option<String>,
 }
 
-async fn synthesize(State(st): State<Shared>, body: Body<SynthReq>) -> ApiResult {
-    let Json(req) = body?;
+async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq, MAX_BODY>) -> ApiResult {
     let id = session_id(&req.session)?;
     let dev = device::device(&req.device_id)
         .ok_or_else(|| ApiError::bad(format!("Chip desconocido: '{}'", view::clip(&req.device_id, 40))))?;
@@ -192,20 +236,24 @@ async fn synthesize(State(st): State<Shared>, body: Body<SynthReq>) -> ApiResult
         Some("yosys") => SourceKind::Yosys,
         Some(k) => return Err(ApiError::bad(format!("Tipo de fuente desconocido: '{}'", view::clip(k, 40)))),
     };
-    let st2 = st.clone();
-    heavy(&st, move || {
+    let (st2, ticket) = (st.clone(), st.sessions.ticket());
+    let job = move || {
+        let _memory = memory;
         let started = Instant::now();
         let top = req.top.as_deref().filter(|t| !t.is_empty());
-        let compiled = flow::compile(CompileRequest { source: &req.source, kind, pcf: &req.pcf, device: dev, top })?;
+        let mut compiled =
+            flow::compile(CompileRequest { source: &req.source, kind, pcf: &req.pcf, device: dev, top })?;
+        // El RTL ya no hace falta y puede ser mucho mayor que la netlist.
+        compiled.design = None;
         let mut report = view::report(&compiled);
         report["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
         report["session"] = json!(id);
         let bench = Workbench::new(Arc::new(compiled)).map_err(|e| ApiError::bad(e.to_string()))?;
-        let report = Arc::new(report);
-        st2.sessions.insert(&id, Lab { bench, report: report.clone() });
-        Ok(Json((*report).clone()))
-    })
-    .await
+        let report = Encoded::new(&report)?;
+        st2.sessions.insert(&id, ticket, Lab::new(bench, report.0.clone()));
+        Ok(report)
+    };
+    st.synth.run(job).await?
 }
 
 #[derive(Deserialize)]
@@ -215,9 +263,7 @@ struct SessionQuery {
 
 async fn report(State(st): State<Shared>, q: Result<Query<SessionQuery>, QueryRejection>) -> ApiResult {
     let Query(q) = q?;
-    let lab = find_lab(&st, &q.session)?;
-    let r = lock(&lab).report.clone();
-    Ok(Json((*r).clone()))
+    Ok(Encoded(find_lab(&st, &q.session)?.report.clone()))
 }
 
 #[derive(Deserialize, Default)]
@@ -232,12 +278,12 @@ struct ViewOpts {
 }
 
 impl ViewOpts {
-    fn state(&self, lab: &Lab) -> Value {
+    fn state(&self, bench: &Workbench) -> Value {
         let signals = self
             .signals
             .as_ref()
             .map(|s| s.split(',').take(4096).filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>());
-        view::state(&lab.bench, self.samples.unwrap_or(0).min(1024), signals.as_deref(), self.bram.as_deref())
+        view::state(bench, self.samples.unwrap_or(0).min(1024), signals.as_deref(), self.bram.as_deref())
     }
 }
 
@@ -252,13 +298,11 @@ struct BramReq {
     view: ViewOpts,
 }
 
-async fn bram_load(State(st): State<Shared>, body: Body<BramReq>) -> ApiResult {
-    let Json(req) = body?;
+async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
-    heavy(&st, move || {
-        let mut lab = lock(&lab);
-        let (width, depth) = lab
-            .bench
+    let mut bench = lab.bench.clone().lock_owned().await;
+    let job = move || {
+        let (width, depth) = bench
             .memory_shape(&req.memory)
             .ok_or_else(|| ApiError::bad(format!("No existe la memoria '{}'", view::clip(&req.memory, 80))))?;
         let isa = match req.mode.as_str() {
@@ -278,15 +322,15 @@ async fn bram_load(State(st): State<Shared>, body: Body<BramReq>) -> ApiResult {
             None => softcore_asm::parse_hex(&req.source, depth as usize),
         }
         .map_err(|d| ApiError::diagnostics("El programa no se ha podido ensamblar", &d))?;
-        lab.bench.load_program(&req.memory, &program.words).map_err(|e| ApiError::bad(e.to_string()))?;
-        Ok(Json(json!({
+        bench.load_program(&req.memory, &program.words).map_err(|e| ApiError::bad(e.to_string()))?;
+        Encoded::new(&json!({
             "ok": true,
             "memory": req.memory,
             "words": view::program(isa, &program),
-            "state": req.view.state(&lab),
-        })))
-    })
-    .await
+            "state": req.view.state(&bench),
+        }))
+    };
+    st.quick.run(job).await?
 }
 
 #[derive(Deserialize)]
@@ -299,18 +343,17 @@ struct InputsReq {
     view: ViewOpts,
 }
 
-async fn sim_inputs(State(st): State<Shared>, body: Body<InputsReq>) -> ApiResult {
-    let Json(req) = body?;
+async fn sim_inputs(State(st): State<Shared>, Input(req, _): Small<InputsReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
     if req.buttons.is_some_and(|b| b > 31) {
         return Err(ApiError::bad("'buttons' solo tiene 5 bits (0..31)"));
     }
-    heavy(&st, move || {
-        let mut lab = lock(&lab);
-        lab.bench.set_inputs(req.switches, req.buttons, req.reset).map_err(|e| ApiError::bad(e.to_string()))?;
-        Ok(Json(req.view.state(&lab)))
-    })
-    .await
+    let mut bench = lab.bench.clone().lock_owned().await;
+    let job = move || {
+        bench.set_inputs(req.switches, req.buttons, req.reset).map_err(|e| ApiError::bad(e.to_string()))?;
+        Encoded::new(&req.view.state(&bench))
+    };
+    st.quick.run(job).await?
 }
 
 fn one() -> u64 {
@@ -326,21 +369,21 @@ struct StepReq {
     view: ViewOpts,
 }
 
-async fn sim_step(State(st): State<Shared>, body: Body<StepReq>) -> ApiResult {
-    let Json(req) = body?;
+async fn sim_step(State(st): State<Shared>, Input(req, _): Small<StepReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
     if req.cycles == 0 || req.cycles > MAX_CYCLES {
         return Err(ApiError::bad(format!("'cycles' debe estar entre 1 y {MAX_CYCLES}")));
     }
-    heavy(&st, move || {
-        let mut lab = lock(&lab);
-        let end = Instant::now() + STEP_BUDGET;
-        let ran = lab.bench.step(req.cycles, &mut || Instant::now() < end).map_err(|e| ApiError::bad(e.to_string()))?;
-        let mut v = req.view.state(&lab);
+    let mut bench = lab.bench.clone().lock_owned().await;
+    let st2 = st.clone();
+    let job = move || {
+        let end = Instant::now() + (STEP_BUDGET / (1 + st2.step.pressure())).max(MIN_STEP_BUDGET);
+        let ran = bench.step(req.cycles, &mut || Instant::now() < end).map_err(|e| ApiError::bad(e.to_string()))?;
+        let mut v = req.view.state(&bench);
         v["cycles_run"] = json!(ran);
-        Ok(Json(v))
-    })
-    .await
+        Encoded::new(&v)
+    };
+    st.step.run(job).await?
 }
 
 #[derive(Deserialize)]
@@ -350,15 +393,14 @@ struct ResetReq {
     view: ViewOpts,
 }
 
-async fn sim_reset(State(st): State<Shared>, body: Body<ResetReq>) -> ApiResult {
-    let Json(req) = body?;
+async fn sim_reset(State(st): State<Shared>, Input(req, _): Small<ResetReq>) -> ApiResult {
     let lab = find_lab(&st, &req.session)?;
-    heavy(&st, move || {
-        let mut lab = lock(&lab);
-        lab.bench.reset().map_err(|e| ApiError::bad(e.to_string()))?;
-        Ok(Json(req.view.state(&lab)))
-    })
-    .await
+    let mut bench = lab.bench.clone().lock_owned().await;
+    let job = move || {
+        bench.reset().map_err(|e| ApiError::bad(e.to_string()))?;
+        Encoded::new(&req.view.state(&bench))
+    };
+    st.quick.run(job).await?
 }
 
 #[derive(Deserialize)]
@@ -373,8 +415,8 @@ async fn sim_state(State(st): State<Shared>, q: Result<Query<StateQuery>, QueryR
     let Query(q) = q?;
     let lab = find_lab(&st, &q.session)?;
     let view = ViewOpts { samples: q.samples, signals: q.signals, bram: q.bram };
-    let v = view.state(&lock(&lab));
-    Ok(Json(v))
+    let bench = lab.bench.clone().lock_owned().await;
+    st.quick.run(move || Encoded::new(&view.state(&bench))).await?
 }
 
 async fn sim_vcd(
@@ -383,11 +425,9 @@ async fn sim_vcd(
 ) -> Result<Response, ApiError> {
     let Query(q) = q?;
     let lab = find_lab(&st, &q.session)?;
-    let (name, text) = heavy(&st, move || {
-        let lab = lock(&lab);
-        Ok((lab.bench.compiled().netlist.name.clone(), lab.bench.vcd()))
-    })
-    .await?;
+    let bench = lab.bench.clone().lock_owned().await;
+    let job = move || (bench.compiled().netlist.name.clone(), bench.vcd());
+    let (name, text) = st.quick.run(job).await?;
     let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
     let headers = [
         (header::CONTENT_TYPE, "text/x-vcd; charset=utf-8".to_string()),

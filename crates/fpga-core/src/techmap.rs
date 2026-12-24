@@ -16,6 +16,13 @@ const MAX_CUTS: usize = 8;
 const BRAM_LEVELS: f32 = 2.5;
 /// Cota de nodos AND: muy por encima de lo que cabe en el chip más grande.
 pub const MAX_AIG_NODES: usize = 100_000;
+/// Señales (y bits en total) que se ofrecen al analizador lógico. Con miles de señales generadas en bucle
+/// la captura, su JSON y el VCD ocuparían cientos de MB.
+pub const MAX_SIGNALS: usize = 4096;
+pub const MAX_SIGNAL_BITS: usize = 1 << 16;
+/// Trabajo máximo de las pasadas de área exacta. Un cono sin nodos compartidos (una cadena larga) se
+/// recorre entero por cada uno de sus nodos: sin cota el coste es cuadrático.
+const EXACT_FUEL: u64 = 30_000_000;
 /// Capacidad de un bloque BRAM en bits.
 pub const BRAM_BITS: u32 = 8192;
 /// Puertos de lectura por bloque BRAM.
@@ -149,6 +156,8 @@ struct Mapper<'a> {
     /// Para cada dato de lectura asíncrona: (memoria, puerto).
     mem_src: HashMap<u32, (usize, usize)>,
     roots: Vec<Lit>,
+    /// Trabajo que queda para el área exacta (nodos visitados al referenciar cortes).
+    fuel: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -192,6 +201,7 @@ impl<'a> Mapper<'a> {
             required: vec![f32::INFINITY; n],
             mem_src,
             roots,
+            fuel: EXACT_FUEL,
         }
     }
     fn is_and(&self, n: u32) -> bool {
@@ -212,6 +222,7 @@ impl<'a> Mapper<'a> {
         let mut area = !c.is_alias() as u32;
         let mut stack: Vec<u32> = c.leaves().to_vec();
         while let Some(l) = stack.pop() {
+            self.fuel = self.fuel.saturating_sub(1);
             self.refs[l as usize] += 1;
             if self.refs[l as usize] == 1 && self.is_and(l) {
                 let b = self.best[l as usize];
@@ -225,6 +236,7 @@ impl<'a> Mapper<'a> {
         let mut area = !c.is_alias() as u32;
         let mut stack: Vec<u32> = c.leaves().to_vec();
         while let Some(l) = stack.pop() {
+            self.fuel = self.fuel.saturating_sub(1);
             self.refs[l as usize] -= 1;
             if self.refs[l as usize] == 0 && self.is_and(l) {
                 let b = self.best[l as usize];
@@ -292,7 +304,11 @@ impl<'a> Mapper<'a> {
             }
             list.dedup_by(|p, q| p.leaves == q.leaves && p.n == q.n);
             let mut best = list[0];
-            if pass == Pass::Exact {
+            if pass == Pass::Exact && self.fuel == 0 {
+                // El corte anterior sigue siendo válido y no exige recontar referencias.
+                best = prev;
+                self.eval_cost(&mut best, i);
+            } else if pass == Pass::Exact {
                 let used = self.refs[i as usize] > 0;
                 if used {
                     self.deref_cut(&prev);
@@ -548,12 +564,15 @@ impl<'a> Emitter<'a> {
         self.emit_signals();
         Ok(self.out)
     }
+    /// Señales del analizador lógico: los puertos y después las internas en orden de declaración, hasta
+    /// los topes `MAX_SIGNALS` y `MAX_SIGNAL_BITS`.
     fn emit_signals(&mut self) {
         let d = self.d;
         let mut seen = std::collections::HashSet::new();
+        let mut room = MAX_SIGNAL_BITS;
         let ports = d.ports.iter().map(|p| (&p.name, &p.bits));
         for (name, bits) in ports.chain(d.probes.iter().map(|(n, b)| (n, b))) {
-            if bits.is_empty() || !seen.insert(name.clone()) {
+            if bits.is_empty() || !seen.insert(name) {
                 continue;
             }
             let v: Option<Vec<Probe>> = bits
@@ -570,6 +589,11 @@ impl<'a> Emitter<'a> {
                 })
                 .collect();
             if let Some(bits) = v {
+                if self.out.signals.len() == MAX_SIGNALS || bits.len() > room {
+                    self.out.hidden_signals += 1;
+                    continue;
+                }
+                room -= bits.len();
                 self.out.signals.push(NamedSignal { name: name.clone(), bits });
             }
         }

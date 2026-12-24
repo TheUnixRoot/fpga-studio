@@ -136,6 +136,8 @@ pub struct Netlist {
     pub ports: Vec<TopPort>,
     /// Incluye los puertos top-level.
     pub signals: Vec<NamedSignal>,
+    /// Señales observables que no se incluyen en `signals` por superar los topes del analizador.
+    pub hidden_signals: usize,
     /// Nombre legible por net (`led[3]`, `pc[2]`, `n57`); longitud `num_nets`.
     pub net_names: Vec<String>,
 }

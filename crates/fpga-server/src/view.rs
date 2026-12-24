@@ -8,7 +8,12 @@ use fpga_core::softcore_asm::{disassemble, Isa, Program};
 use fpga_core::techmap::Goal;
 use fpga_core::workbench::Workbench;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::fmt::Write;
+
+/// Muestras × señales que se envían como mucho: con miles de señales se recorta la ventana, porque cada
+/// cambio ocupa más de cien bytes al construir el JSON.
+const MAX_WAVE_POINTS: usize = 256 * 1024;
 
 /// Recorta texto de usuario para citarlo en un mensaje.
 pub fn clip(s: &str, max: usize) -> String {
@@ -205,12 +210,16 @@ pub fn state(w: &Workbench, samples: usize, signals: Option<&[usize]>, memory: O
         });
     }
     if samples > 0 {
-        let win = w.trace().window(samples);
-        let picked: Vec<Value> = win
-            .signals
+        let total = w.trace().signals().count();
+        let chosen: Vec<usize> = match signals {
+            Some(s) => s.iter().copied().filter(|&i| i < total).collect::<BTreeSet<_>>().into_iter().collect(),
+            None => (0..total).collect(),
+        };
+        let samples = samples.min(MAX_WAVE_POINTS / chosen.len().max(1));
+        let win = w.trace().window_of(samples, chosen.iter().copied());
+        let picked: Vec<Value> = chosen
             .iter()
-            .enumerate()
-            .filter(|(i, _)| signals.is_none_or(|s| s.contains(i)))
+            .zip(&win.signals)
             .map(|(i, s)| json!({ "index": i, "name": s.name, "width": s.width, "changes": s.changes }))
             .collect();
         v["waves"] = json!({ "cycles": win.cycles, "signals": picked });

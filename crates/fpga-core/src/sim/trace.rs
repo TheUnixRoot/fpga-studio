@@ -75,6 +75,11 @@ impl Trace {
         self.clocks = names.to_vec();
     }
 
+    /// Memoria que ocupa la captura cuando está llena.
+    pub fn max_bytes(&self) -> usize {
+        self.capacity * (self.words_per_sample + 1) * 8
+    }
+
     /// Captura el estado actual. Repetir un ciclo sustituye la última muestra, y retroceder (tras un
     /// `reset()`) vacía la captura: los ciclos son siempre estrictamente crecientes.
     pub fn record(&mut self, sim: &GateSim) {
@@ -161,12 +166,17 @@ impl Trace {
 
     /// Las últimas `samples` muestras de cada señal.
     pub fn window(&self, samples: usize) -> TraceWindow {
+        self.window_of(samples, 0..self.channels.len())
+    }
+
+    /// Las últimas `samples` muestras de las señales `picked` (índices en [`Trace::signals`]).
+    pub fn window_of(&self, samples: usize, picked: impl IntoIterator<Item = usize>) -> TraceWindow {
         let from = self.len().saturating_sub(samples);
         TraceWindow {
             cycles: self.cycles.range(from..).copied().collect(),
-            signals: self
-                .channels
-                .iter()
+            signals: picked
+                .into_iter()
+                .filter_map(|i| self.channels.get(i))
                 .map(|c| TraceSignal {
                     name: c.name.clone(),
                     width: c.width,
