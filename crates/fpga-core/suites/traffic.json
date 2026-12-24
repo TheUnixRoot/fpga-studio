@@ -1,0 +1,51 @@
+{
+  "name": "Semáforo con peatones",
+  "description": "Secuencia de luces, cuenta atrás y petición de peatón (BTNC) de la máquina de estados del cruce.",
+  "device": "tiny256",
+  "pcf": "set_io clk CLK\nset_io rst RST\nset_io peaton BTNC\nset_io led[7:0] LED[7:0]\nset_io seg_val[15:0] SEG_VAL[15:0]\n",
+  "max_lut4": 80,
+  "max_dff": 24,
+  "max_bram": 0,
+  "min_fmax_mhz": 100,
+  "forbid_latches": true,
+  "tests": [
+    {
+      "name": "Estado inicial tras el reset", "points": 1,
+      "steps": [
+        { "reset": true, "expect_led": "0x0014", "expect_seg": "0x0008" }
+      ]
+    },
+    {
+      "name": "Ciclo completo sin peatones", "points": 4,
+      "steps": [
+        { "reset": true, "expect_led": "0x0014", "expect_seg": "0x0008" },
+        { "cycles": 7, "expect_led": "0x0014", "expect_seg": "0x0001" },
+        { "cycles": 1, "expect_led": "0x0012", "expect_seg": "0x1003" },
+        { "cycles": 3, "expect_led": "0x0021", "expect_seg": "0x2006" },
+        { "cycles": 6, "expect_led": "0x0011", "expect_seg": "0x3002" },
+        { "cycles": 2, "expect_led": "0x0014", "expect_seg": "0x0008" },
+        { "cycles": 19, "expect_led": "0x0014", "expect_seg": "0x0008" }
+      ]
+    },
+    {
+      "name": "La petición de un peatón acorta el verde", "points": 3,
+      "steps": [
+        { "reset": true },
+        { "cycles": 2, "btn": 0 },
+        { "btn": 1, "cycles": 1, "expect_led": "0x0094", "expect_seg": "0x0005" },
+        { "btn": 0, "cycles": 1, "expect_led": "0x0094", "expect_seg": "0x0002" },
+        { "cycles": 2, "expect_led": "0x0092", "expect_seg": "0x1003" },
+        { "cycles": 3, "expect_led": "0x00A1", "expect_seg": "0x2006" },
+        { "cycles": 1, "expect_led": "0x0021", "expect_seg": "0x2005" }
+      ]
+    },
+    {
+      "name": "El reset reinicia el cruce en cualquier momento", "points": 2,
+      "steps": [
+        { "reset": true },
+        { "cycles": 13 },
+        { "reset": true, "expect_led": "0x0014", "expect_seg": "0x0008" }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ pub mod device;
 pub mod error;
 pub mod examples;
 pub mod flow;
+pub mod grader;
 pub mod logic;
 pub mod netlist;
 pub mod pnr;

@@ -128,6 +128,7 @@ pub fn translate_serde(message: &str) -> String {
             "u8" => "un entero de 0 a 255",
             "u16" => "un entero de 0 a 65535",
             "u32" | "u64" | "usize" => "un entero positivo",
+            "f64" => "un número",
             _ if expected.starts_with("un objeto ") => "un objeto",
             _ => expected,
         };

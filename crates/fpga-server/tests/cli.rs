@@ -123,3 +123,58 @@ fn busy_port_is_reported() {
     assert_eq!(code, Some(1));
     assert!(err.contains("ya está en uso"), "{err}");
 }
+
+/// `grade` distingue aprobar (0), suspender (1) y no poder evaluar (2).
+#[test]
+fn grading_from_the_command_line() {
+    use fpga_core::{examples::example, grader::presets};
+    let d = Dir::new("grade");
+    for p in presets() {
+        let e = example(p.example).expect("ejemplo");
+        let (v, pcf) = (d.file("d.v", e.verilog), d.file("d.pcf", e.pcf));
+        let suite = format!("preset:{}", p.id);
+        let (code, out, _) = run(&["grade", &v, "--suite", &suite]);
+        assert!(code == Some(0) && out.contains("APROBADO"), "{out}");
+        let from_file = d.file("suite.json", p.json);
+        let (code, r) = json(&["grade", &v, "--suite", &from_file, "--pcf", &pcf, "--no-dsp", "--no-carry", "--json"]);
+        assert_eq!((code, &r["approved"], &r["score"]), (Some(0), &Value::Bool(true), &r["max_score"]));
+    }
+    let alu = example("01_alu_8bit").expect("ejemplo").verilog;
+    let wrong = d.file("mal.v", alu.replace("a & b", "a"));
+    let (code, out, _) = run(&["grade", &wrong, "--suite", "preset:alu"]);
+    assert!(code == Some(1) && out.contains("NO SUPERADO") && out.contains("expect_led esperaba"), "{out}");
+    assert_eq!(json(&["grade", &wrong, "--suite", "preset:alu", "--json"]).0, Some(1));
+
+    let (good, broken) = (d.file("alu.v", alu), d.file("roto.v", "module x("));
+    let bad_suite = d.file("mala.json", "{ \"tests\": 1 }");
+    for args in [
+        vec!["grade", &broken, "--suite", "preset:alu"],
+        vec!["grade", &good, "--suite", "preset:nada"],
+        vec!["grade", &good, "--suite", &bad_suite],
+        vec!["grade", &good, "--suite", "/no/existe.json"],
+        vec!["grade", &good],
+        vec!["grade", &good, "--suite", "preset:alu", "--device", "x"],
+        vec!["grade", "/no/existe.v", "--suite", "preset:alu"],
+    ] {
+        assert_eq!(run(&args).0, Some(2), "{args:?}");
+        assert_eq!(json(&[args, vec!["--json"]].concat()).0, Some(2));
+    }
+}
+
+#[test]
+fn technology_options_reach_the_flow() {
+    let d = Dir::new("tech");
+    let mac = d.file("m.v", "module m(input clk, input [7:0] a, input [7:0] b, output reg [15:0] p);\n always @(posedge clk) p <= a * b;\nendmodule\n");
+    let luts = |extra: &[&str]| {
+        let (code, v) = json(&[&["synth", &mac, "--json"], extra].concat());
+        assert_eq!(code, Some(0));
+        v["stats"]["luts"].as_u64().expect("LUT")
+    };
+    assert!(luts(&[]) == 0 && luts(&["--no-dsp"]) > 50);
+    assert!(luts(&["--no-dsp"]) < luts(&["--no-dsp", "--no-carry"]));
+    let (_, text, _) = run(&["synth", &mac, "--target-mhz", "900"]);
+    assert!(text.contains("TIMING VIOLATION a 900 MHz"), "{text}");
+    for bad in ["0", "-3", "NaN", "inf", "x"] {
+        assert_eq!(run(&["synth", &mac, &format!("--target-mhz={bad}")]).0, Some(2), "{bad}");
+    }
+}

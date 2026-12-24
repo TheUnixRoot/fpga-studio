@@ -16,7 +16,7 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 - [x] H8 · DSP, cadenas de acarreo, reloj objetivo/PLL, holgura setup/hold y CDC
 - [x] H9 · Placa: pantalla VGA 64×64 y UART 8N1
 - [x] H10 · Ejemplos 07–10 y Mini-RV32I en el ensamblador
-- [ ] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
+- [x] H11 · Evaluador (`grader.rs`, `fpga-studio grade`), ráfagas y API v2
 - [ ] H12 · Interfaz web v2
 - [ ] H13 · Revisión adversarial v2, verificación, README, DONE_V2.flag
 
@@ -75,3 +75,9 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 22. **Cadenas que no caben** en columna: se parten en tramos de 16, 8 y 4 y, si aun así no caben, se compila sin ellas.
 23. **CDC** (`sta/cdc.rs`): dominio = fuente del reloj tras buffers e inversores. Solo se acepta un DFF que captura
     directamente un registro y alimenta únicamente a otro DFF de su dominio.
+24. **Evaluador** (`grader.rs`): solo JSON; se lee a mano para dar mensajes con prueba y paso y rechazar campos
+    desconocidos. Cada prueba arranca de una placa recién configurada y puntúa todo o nada; aprobar exige además todas las
+    restricciones. Topes: 200 pruebas, 5000 pasos y 2 millones de ciclos por suite. `device` y `pcf` de la suite valen si
+    no se indican otros. En la CLI, no caber en el chip es suspender (1); no compilar, un error de uso (2).
+25. **Periféricos en la API**: `vga_since` y `uart_since` (opcionales en `/api/sim/*`) dicen qué tiene ya el cliente; así
+    la imagen solo viaja si ha cambiado. `run-burst` sin `vga_since` usa la marca `dirty` del servidor.

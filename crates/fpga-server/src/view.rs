@@ -1,7 +1,9 @@
 //! Vistas JSON (API y `--json`) y texto (CLI) de los resultados del motor.
 
+use fpga_core::board::vga::{rgb888, VGA_HEIGHT, VGA_WIDTH};
 use fpga_core::examples::{Example, ProgramPreset};
 use fpga_core::flow::Compiled;
+use fpga_core::grader::GradeReport;
 use fpga_core::netlist::{NetId, Netlist};
 use fpga_core::pnr::Utilization;
 use fpga_core::sim::Simulator;
@@ -142,6 +144,28 @@ pub fn report(c: &Compiled) -> Value {
             })
         })
         .collect();
+    let dsps: Vec<Value> = n
+        .dsps
+        .iter()
+        .zip(&p.dsps)
+        .map(|(d, b)| {
+            json!({
+                "x": b.x, "y": b.y, "site": b.site, "name": d.name, "a": nets(&d.a), "b": nets(&d.b), "p": nets(&d.p),
+                "a_signed": d.a_signed, "b_signed": d.b_signed, "registered": d.clk.is_some(),
+            })
+        })
+        .collect();
+    // Cada bit de una cadena ocupa el slot de su LUT4.
+    let carries: Vec<Value> = n
+        .carries
+        .iter()
+        .enumerate()
+        .flat_map(|(chain, c)| {
+            c.bits.iter().enumerate().map(move |(bit, b)| {
+                json!({ "chain": chain, "bit": bit, "lut": b.lut, "sum": b.sum.map(net), "co": b.co.map(net) })
+            })
+        })
+        .collect();
     let ios: Vec<Value> = p
         .ios
         .iter()
@@ -169,7 +193,8 @@ pub fn report(c: &Compiled) -> Value {
         c.pins.pins.iter().map(|b| json!({ "port": n.ports[b.port].name, "bit": b.bit, "pin": b.pin })).collect();
     v["signals"] = n.signals.iter().map(|s| json!({ "name": s.name, "width": s.bits.len() })).collect();
     v["floorplan"] = json!({
-        "luts": luts, "dffs": dffs, "brams": brams, "ios": ios, "routes": routes,
+        "luts": luts, "dffs": dffs, "brams": brams, "dsps": dsps, "carries": carries, "ios": ios,
+        "routes": routes,
         "global_nets": nets(&p.global_nets),
         "congestion": p.congestion, "wirelength": p.wirelength, "route_iterations": p.route_iterations,
     });
@@ -198,10 +223,12 @@ pub fn state(w: &Workbench, samples: usize, signals: Option<&[usize]>, memory: O
             "luts": bitstring(act.luts.into_iter()),
             "dffs": bitstring(act.dffs.into_iter()),
             "brams": bitstring(act.brams.into_iter()),
+            "dsps": bitstring(sim.dsp_activity().into_iter()),
         },
         "values": {
             "luts": bitstring(c.netlist.luts.iter().map(|l| sim.net(l.output))),
             "dffs": bitstring(c.netlist.dffs.iter().map(|d| sim.net(d.q))),
+            "dsps": c.netlist.dsps.iter().map(|d| bitstring(d.p.iter().rev().map(|&b| sim.net(b)))).collect::<Vec<_>>(),
         },
         "softcore": Value::Null,
     });
@@ -234,6 +261,42 @@ pub fn state(w: &Workbench, samples: usize, signals: Option<&[usize]>, memory: O
     v
 }
 
+/// Pantalla de 64×64: `rgb` son sus 4096 píxeles RGB888 por filas, en base64, o `null` si no ha cambiado.
+pub fn vga(w: &Workbench, dirty: bool) -> Value {
+    let pixels = || base64(w.vga().pixels().iter().flat_map(|&c| rgb888(c)));
+    json!({
+        "used": w.compiled().pins.has_vga(), "width": VGA_WIDTH, "height": VGA_HEIGHT,
+        "pixel_writes": w.vga().pixel_writes(), "dirty": dirty, "rgb": dirty.then(pixels),
+    })
+}
+
+/// Terminal serie. `data` (base64) y `text` son lo recibido a partir del byte número `since`; `start` es el número
+/// del primero que se devuelve, mayor que `since` si el registro ya había descartado alguno.
+pub fn uart(w: &Workbench, since: u64) -> Value {
+    let u = w.uart();
+    let (start, data) = u.received_since(since);
+    json!({
+        "used": w.compiled().pins.has_uart(), "cycles_per_bit": u.cycles_per_bit(),
+        "pending": u.pending(), "sent": u.sent(), "received": u.received(), "framing_errors": u.framing_errors(),
+        "start": start, "text": String::from_utf8_lossy(&data), "data": base64(data.iter().copied()),
+    })
+}
+
+fn base64(bytes: impl Iterator<Item = u8>) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut bytes = bytes.fuse();
+    while let Some(a) = bytes.next() {
+        let (b, c) = (bytes.next(), bytes.next());
+        let n = u32::from(a) << 16 | u32::from(b.unwrap_or(0)) << 8 | u32::from(c.unwrap_or(0));
+        let digit = |shift: u32| char::from(DIGITS[(n >> shift & 63) as usize]);
+        out.extend([digit(18), digit(12)]);
+        out.push(if b.is_some() { digit(6) } else { '=' });
+        out.push(if c.is_some() { digit(0) } else { '=' });
+    }
+    out
+}
+
 fn memory_view(w: &Workbench, name: &str) -> Option<Value> {
     let (width, depth) = w.memory_shape(name)?;
     let words = w.sim().read_memory(name)?;
@@ -262,6 +325,57 @@ pub fn program(isa: Option<Isa>, p: &Program, width: u32) -> Vec<Value> {
         .collect()
 }
 
+/// Nombre visible de una restricción de la suite.
+fn constraint_name(kind: &str) -> &str {
+    match kind {
+        "device" => "Chip",
+        "max_lut4" => "LUT4",
+        "max_dff" => "DFF",
+        "max_bram" => "BRAM",
+        "max_dsp" => "DSP",
+        "min_fmax_mhz" => "Fmax (MHz)",
+        "forbid_latches" => "Latches",
+        k => k,
+    }
+}
+
+pub fn grade_text(r: &GradeReport) -> String {
+    let mut o = String::new();
+    let mark = |ok: bool| if ok { "[ok]   " } else { "[FALLA]" };
+    let plain = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let _ = writeln!(o, "{} · diseño '{}' en {}", r.suite, r.design, r.device);
+    for c in &r.constraints {
+        let sign = match c.kind {
+            "device" => "=",
+            "min_fmax_mhz" => "≥",
+            _ => "≤",
+        };
+        let actual = if c.actual.is_null() { "sin caminos".into() } else { plain(&c.actual) };
+        let limit = plain(&c.limit);
+        let _ = writeln!(o, "  {} {:<10} {actual} (debe ser {sign} {limit})", mark(c.ok), constraint_name(c.kind));
+    }
+    for t in &r.tests {
+        let _ = writeln!(o, "  {} {}/{} {}", mark(t.ok), t.earned, t.points, t.name);
+        for c in t.checks.iter().filter(|c| !c.ok) {
+            let _ = writeln!(
+                o,
+                "            paso {}, ciclo {}: {} esperaba {} y vale {}",
+                c.step, c.cycle, c.kind, c.expected, c.got
+            );
+        }
+        if let Some(e) = &t.error {
+            let _ = writeln!(o, "            {e}");
+        }
+    }
+    let verdict = if r.approved { "APROBADO" } else { "NO SUPERADO" };
+    let _ = writeln!(
+        o,
+        "{verdict}: {}/{} puntos, {} pruebas superadas y {} falladas",
+        r.score, r.max_score, r.passed, r.failed
+    );
+    o
+}
+
 pub fn summary_text(c: &Compiled) -> String {
     let mut o = String::new();
     let t = &c.timing;
@@ -284,6 +398,12 @@ pub fn summary_text(c: &Compiled) -> String {
             );
         }
         None => o.push_str("  Fmax  sin caminos que analizar\n"),
+    }
+    let slack = |s: Option<f64>| s.map_or("-".to_string(), |s| format!("{s:+.2} ns"));
+    let (setup, hold) = (slack(t.setup_slack_ns), slack(t.hold_slack_ns));
+    let _ = writeln!(o, "  {} a {} MHz: holgura setup {setup}, hold {hold}", t.status, t.target_freq_mhz);
+    if t.cdc.unsafe_crossings > 0 {
+        let _ = writeln!(o, "  CDC   {} cruce(s) de reloj sin sincronizar", t.cdc.unsafe_crossings);
     }
     if !t.path.is_empty() {
         o.push_str("Camino crítico:\n");
@@ -332,4 +452,16 @@ pub fn sim_text(w: &Workbench) -> String {
         }
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_rfc_4648() {
+        let cases =
+            [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("\0?>~", "AD8+fg==")];
+        for (text, encoded) in cases {
+            assert_eq!(super::base64(text.bytes()), encoded, "{text}");
+        }
+    }
 }

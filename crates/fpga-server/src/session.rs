@@ -10,6 +10,9 @@ pub const MAX_SESSIONS: usize = 128;
 /// Memoria aproximada de todas las sesiones: unos pocos diseños enormes desalojan a los menos usados.
 const MAX_WEIGHT: usize = 384 << 20;
 
+/// Pantalla, cola y registro del puerto serie, llenos.
+const PERIPHERALS: usize = 256 << 10;
+
 pub struct Lab {
     /// Con cerrojo asíncrono: las peticiones que esperan turno en una sesión no ocupan ningún hilo.
     pub bench: Arc<tokio::sync::Mutex<Workbench>>,
@@ -23,7 +26,7 @@ pub struct Lab {
 impl Lab {
     pub fn new(design: u64, bench: Workbench, report: Bytes) -> Self {
         // La netlist y el P&R en memoria ocupan aproximadamente lo mismo que su JSON.
-        let weight = 2 * report.len() + bench.trace().max_bytes();
+        let weight = 2 * report.len() + bench.trace().max_bytes() + PERIPHERALS;
         Lab { bench: Arc::new(tokio::sync::Mutex::new(bench)), design, report, weight }
     }
 }

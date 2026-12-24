@@ -1,0 +1,48 @@
+{
+  "name": "Eco serie en mayúsculas",
+  "description": "Receptor y transmisor UART 8N1 a 8 ciclos por bit. LED[7:0] muestra el último byte y LED[15:8] cuántos se han recibido.",
+  "device": "tiny256",
+  "pcf": "set_io clk CLK\nset_io rst RST\nset_io uart_rx UART_RX\nset_io uart_tx UART_TX\nset_io led[15:0] LED[15:0]\nset_io seg_val[15:0] SEG_VAL[15:0]\n",
+  "uart_cycles_per_bit": 8,
+  "max_lut4": 256,
+  "max_bram": 1,
+  "min_fmax_mhz": 100,
+  "forbid_latches": true,
+  "tests": [
+    {
+      "name": "La línea queda en reposo", "points": 1,
+      "steps": [
+        { "reset": true, "cycles": 200, "expect_led": 0, "expect_uart_tx_contains": "" }
+      ]
+    },
+    {
+      "name": "Eco de un byte en mayúsculas", "points": 3,
+      "steps": [
+        { "reset": true },
+        { "uart_rx_text": "a", "cycles": 200, "expect_led": "0x0161", "expect_seg": "0x6141", "expect_uart_tx_contains": "A" }
+      ]
+    },
+    {
+      "name": "Solo cambian las letras minúsculas", "points": 3,
+      "steps": [
+        { "reset": true },
+        { "uart_rx_text": "@Az`{0~ñ", "cycles": 1000, "expect_uart_tx_contains": "@AZ`{0~ñ" }
+      ]
+    },
+    {
+      "name": "Texto seguido, sin huecos entre bytes", "points": 3,
+      "steps": [
+        { "reset": true },
+        { "uart_rx_text": "Hola, FPGA! El eco devuelve cada letra en mayusculas.\r\n", "cycles": 4800, "expect_led": "0x370A", "expect_uart_tx_contains": "HOLA, FPGA! EL ECO DEVUELVE CADA LETRA EN MAYUSCULAS.\r\n" }
+      ]
+    },
+    {
+      "name": "Dos envíos separados", "points": 2,
+      "steps": [
+        { "reset": true },
+        { "uart_rx_text": "uno", "cycles": 500, "expect_uart_tx_contains": "UNO" },
+        { "uart_rx_text": "dos", "cycles": 500, "expect_uart_tx_contains": "UNODOS", "expect_led_mask": "0xFF00", "expect_led": "0x0600" }
+      ]
+    }
+  ]
+}

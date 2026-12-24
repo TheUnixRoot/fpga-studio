@@ -1,12 +1,14 @@
-//! Línea de comandos: `serve` (por defecto), `synth` y `sim`.
+//! Línea de comandos: `serve` (por defecto), `synth`, `sim` y `grade`.
 
 use crate::{api, view};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fpga_core::device::{self, Device};
-use fpga_core::error::Diagnostic;
+use fpga_core::error::{Diagnostic, Severity};
 use fpga_core::flow::{self, CompileRequest, Compiled, FlowOptions, SourceKind};
+use fpga_core::grader::{self, GradeRequest, Suite};
 use fpga_core::softcore_asm::{self, Isa};
+use fpga_core::sta;
 use fpga_core::workbench::Workbench;
 use serde_json::json;
 use std::io::{self, Read, Write};
@@ -40,6 +42,8 @@ enum Command {
     Synth(SynthArgs),
     /// Simula la netlist LUT4 sintetizada durante N ciclos
     Sim(SimArgs),
+    /// Evalúa un diseño con una suite de pruebas (código 0 = aprueba, 1 = falla algo, 2 = error de sintaxis o de uso)
+    Grade(GradeArgs),
     /// Comprueba que un servidor local responde (para HEALTHCHECK de Docker)
     #[command(hide = true)]
     Healthcheck {
@@ -82,6 +86,51 @@ struct DesignArgs {
     /// Salida JSON para otras herramientas
     #[arg(long)]
     json: bool,
+    #[command(flatten)]
+    tech: TechArgs,
+}
+
+/// Recursos y reloj con los que se compila.
+#[derive(Args)]
+struct TechArgs {
+    /// Hace las multiplicaciones con LUT4 aunque el chip tenga bloques DSP
+    #[arg(long)]
+    no_dsp: bool,
+    /// No usa las cadenas de acarreo
+    #[arg(long)]
+    no_carry: bool,
+    /// Reloj objetivo, en MHz
+    #[arg(long, value_name = "MHZ", default_value_t = sta::DEFAULT_TARGET_MHZ, value_parser = parse_mhz)]
+    target_mhz: f64,
+}
+
+impl TechArgs {
+    fn options(&self) -> FlowOptions {
+        FlowOptions { use_dsp: !self.no_dsp, use_carry_chains: !self.no_carry, target_freq_mhz: self.target_mhz }
+    }
+}
+
+#[derive(Args)]
+struct GradeArgs {
+    /// Fuente Verilog (.v) o netlist JSON de Yosys (.json)
+    file: PathBuf,
+    /// Archivo JSON con la suite, o preset:alu, preset:traffic, preset:uart o preset:rv32i
+    #[arg(long)]
+    suite: String,
+    /// Chip: tiny256, edu1k o lab4k; si falta, el que pida la suite
+    #[arg(long, value_parser = parse_device)]
+    device: Option<&'static Device>,
+    /// Restricciones de pines; si faltan, las de la suite
+    #[arg(long)]
+    pcf: Option<PathBuf>,
+    /// Módulo top; si falta, se deduce
+    #[arg(long)]
+    top: Option<String>,
+    /// Salida JSON para otras herramientas
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    tech: TechArgs,
 }
 
 #[derive(Args)]
@@ -128,6 +177,10 @@ fn parse_device(s: &str) -> Result<&'static Device, String> {
     device::device(s).ok_or_else(|| "chip desconocido (use tiny256, edu1k o lab4k)".to_string())
 }
 
+fn parse_mhz(s: &str) -> Result<f64, String> {
+    s.parse().map_err(|_| "se esperaba un número".to_string()).and_then(sta::check_target)
+}
+
 fn parse_u16(s: &str) -> Result<u16, String> {
     let l = s.to_ascii_lowercase();
     let (digits, radix) = match (l.strip_prefix("0x"), l.strip_prefix("0b")) {
@@ -138,15 +191,25 @@ fn parse_u16(s: &str) -> Result<u16, String> {
     u16::from_str_radix(digits, radix).map_err(|_| "se esperaba un número de 16 bits".to_string())
 }
 
-/// Error ya listo para mostrarse; `diagnostics` va además al JSON cuando se pide `--json`.
+/// Error ya listo para mostrarse; `diagnostics` va además al JSON cuando se pide `--json`. Sin mensaje, solo cambia
+/// el código de salida.
+#[derive(Default)]
 struct Failure {
     message: String,
     diagnostics: Vec<Diagnostic>,
+    /// 1, salvo en `grade`, que reserva el 2 para lo que no se ha podido evaluar.
+    code: u8,
+}
+
+impl Failure {
+    fn new(message: impl Into<String>, diagnostics: Vec<Diagnostic>) -> Self {
+        Failure { message: message.into(), diagnostics, code: 1 }
+    }
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Failure { message, diagnostics: Vec::new() }
+        Failure::new(message, Vec::new())
     }
 }
 
@@ -164,6 +227,10 @@ pub fn run() -> ExitCode {
         Command::Sim(a) => {
             let json = a.design.json;
             report(on_big_stack(move || sim(&a)), json)
+        }
+        Command::Grade(a) => {
+            let json = a.json;
+            report(on_big_stack(move || grade(&a)), json)
         }
         Command::Healthcheck { port } => {
             if healthcheck(port) {
@@ -204,6 +271,8 @@ fn usage(e: &clap::Error) -> ExitCode {
         message += &format!(" (use {valid})");
     } else if arg.starts_with("--cycles") {
         message += &format!(" (use 0 a {MAX_CLI_CYCLES})");
+    } else if arg.starts_with("--target-mhz") {
+        message += &format!(" (use {} a {})", sta::TARGET_MHZ.start(), sta::TARGET_MHZ.end());
     } else if arg.starts_with("--port") {
         message += " (use 0 a 65535)";
     } else if let Some(detail) = std::error::Error::source(e) {
@@ -251,6 +320,9 @@ fn explain(e: &io::Error) -> String {
 
 fn report(r: Result<(), Failure>, json: bool) -> ExitCode {
     let Err(f) = r else { return ExitCode::SUCCESS };
+    if f.message.is_empty() {
+        return ExitCode::FAILURE;
+    }
     if json {
         let text = format!("{:#}\n", json!({ "ok": false, "error": f.message, "diagnostics": f.diagnostics }));
         if let Err(f) = emit(&text) {
@@ -260,7 +332,7 @@ fn report(r: Result<(), Failure>, json: bool) -> ExitCode {
         f.diagnostics.iter().for_each(warn);
         warn(format_args!("error: {}", f.message));
     }
-    ExitCode::FAILURE
+    ExitCode::from(f.code)
 }
 
 fn on_big_stack(f: impl FnOnce() -> Result<(), Failure> + Send + 'static) -> Result<(), Failure> {
@@ -307,8 +379,7 @@ fn compile(a: &DesignArgs) -> Result<Compiled, Failure> {
     let is_json = a.file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
     let kind = if is_json { SourceKind::Yosys } else { SourceKind::detect(&source) };
     let req = CompileRequest { source: &source, kind, pcf: &pcf, device: a.device, top: a.top.as_deref() };
-    flow::compile_with(req, FlowOptions::default())
-        .map_err(|e| Failure { message: "la síntesis ha fallado".into(), diagnostics: e.diagnostics })
+    flow::compile_with(req, a.tech.options()).map_err(|e| Failure::new("la síntesis ha fallado", e.diagnostics))
 }
 
 fn synth(a: &SynthArgs) -> Result<(), Failure> {
@@ -339,7 +410,7 @@ fn sim(a: &SimArgs) -> Result<(), Failure> {
             .ok_or_else(|| format!("el diseño no tiene ninguna memoria llamada '{}'", a.memory))?;
         let program = softcore_asm::assemble(isa, &read(p)?, depth as usize)
             .and_then(|p| p.check_loadable(width).map(|()| p))
-            .map_err(|diagnostics| Failure { message: "el programa no se puede cargar".into(), diagnostics })?;
+            .map_err(|d| Failure::new("el programa no se puede cargar", d))?;
         bench.load_program(&a.memory, &program.words).map_err(err)?;
     }
     if a.buttons > 31 {
@@ -361,6 +432,42 @@ fn sim(a: &SimArgs) -> Result<(), Failure> {
         }
         emit(&text)
     }
+}
+
+fn grade(a: &GradeArgs) -> Result<(), Failure> {
+    let unusable = |f: Failure| Failure { code: 2, ..f };
+    let source = read(&a.file).map_err(unusable)?;
+    let pcf = a.pcf.as_deref().map(read).transpose().map_err(unusable)?.unwrap_or_default();
+    let suite = match a.suite.strip_prefix("preset:") {
+        Some(id) => grader::preset(id).map(|p| p.json.to_string()).ok_or_else(|| {
+            let ids: Vec<_> = grader::presets().iter().map(|p| p.id).collect();
+            Failure::from(format!("no hay ninguna suite 'preset:{id}' (use {})", ids.join(", ")))
+        }),
+        None => read(Path::new(&a.suite)),
+    };
+    let suite = suite.and_then(|text| Suite::parse(&text).map_err(Failure::from)).map_err(unusable)?;
+    let is_json = a.file.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let kind = if is_json { SourceKind::Yosys } else { SourceKind::detect(&source) };
+    let options = a.tech.options();
+    let req = GradeRequest { source: &source, kind, pcf: &pcf, device: a.device, top: a.top.as_deref(), options };
+    // Que no quepa en el chip es suspender; que ni siquiera compile, un error.
+    let r = grader::grade(&req, &suite, &mut || true).map_err(|e| Failure {
+        code: if e.utilization.is_some() { 1 } else { 2 },
+        ..Failure::new("el diseño no se puede evaluar", e.diagnostics)
+    })?;
+    if a.json {
+        let mut v = json!(r);
+        v["ok"] = json!(true);
+        emit(&format!("{v:#}\n"))?;
+    } else {
+        r.diagnostics.iter().filter(|d| d.severity != Severity::Info).for_each(warn);
+        emit(&view::grade_text(&r))?;
+    }
+    if r.approved {
+        return Ok(());
+    }
+    // El informe ya está escrito: solo falta el código de salida.
+    Err(Failure::default())
 }
 
 fn serve(a: ServeArgs) -> Result<(), Failure> {

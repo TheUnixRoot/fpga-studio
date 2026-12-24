@@ -1,0 +1,87 @@
+{
+  "name": "ALU de 8 bits",
+  "description": "Operaciones, indicadores (cero, negativo, acarreo y desbordamiento) y visualizador de una ALU combinacional con A en SW[7:0], B en SW[15:8] y la operación en los pulsadores.",
+  "device": "tiny256",
+  "pcf": "set_io a[7:0] SW[7:0]\nset_io b[7:0] SW[15:8]\nset_io op[0] BTNC\nset_io op[1] BTNU\nset_io op[2] BTND\nset_io led[11:0] LED[11:0]\nset_io seg_val SEG_VAL[15:0]\n",
+  "max_lut4": 130,
+  "max_dff": 0,
+  "max_dsp": 0,
+  "min_fmax_mhz": 60,
+  "forbid_latches": true,
+  "tests": [
+    {
+      "name": "Suma (op = 0)", "points": 1,
+      "steps": [
+        { "sw": "0x3412", "btn": 0, "expect_led": "0x0046", "expect_seg": "0x0046" },
+        { "sw": "0x01FF", "btn": 0, "expect_led": "0x0500", "expect_seg": "0x0000" },
+        { "sw": "0x017F", "btn": 0, "expect_led": "0x0A80", "expect_seg": "0x0080" }
+      ]
+    },
+    {
+      "name": "Resta (op = 1)", "points": 1,
+      "steps": [
+        { "sw": "0x2050", "btn": 1, "expect_led": "0x0430", "expect_seg": "0x1030" },
+        { "sw": "0x5020", "btn": 1, "expect_led": "0x02D0", "expect_seg": "0x10D0" },
+        { "sw": "0x0180", "btn": 1, "expect_led": "0x0C7F", "expect_seg": "0x107F" },
+        { "sw": "0x3333", "btn": 1, "expect_led": "0x0500", "expect_seg": "0x1000" }
+      ]
+    },
+    {
+      "name": "AND (op = 2)", "points": 1,
+      "steps": [
+        { "sw": "0x3CF0", "btn": 2, "expect_led": "0x0030", "expect_seg": "0x2030" },
+        { "sw": "0x55AA", "btn": 2, "expect_led": "0x0100", "expect_seg": "0x2000" }
+      ]
+    },
+    {
+      "name": "OR (op = 3)", "points": 1,
+      "steps": [
+        { "sw": "0x0CF0", "btn": 3, "expect_led": "0x02FC", "expect_seg": "0x30FC" },
+        { "sw": "0x0000", "btn": 3, "expect_led": "0x0100", "expect_seg": "0x3000" }
+      ]
+    },
+    {
+      "name": "XOR (op = 4)", "points": 1,
+      "steps": [
+        { "sw": "0x0FFF", "btn": 4, "expect_led": "0x02F0", "expect_seg": "0x40F0" },
+        { "sw": "0x5A5A", "btn": 4, "expect_led": "0x0100", "expect_seg": "0x4000" }
+      ]
+    },
+    {
+      "name": "Desplazamiento a la izquierda (op = 5)", "points": 1,
+      "steps": [
+        { "sw": "0x0181", "btn": 5, "expect_led": "0x0002", "expect_seg": "0x5002" },
+        { "sw": "0x0701", "btn": 5, "expect_led": "0x0280", "expect_seg": "0x5080" }
+      ]
+    },
+    {
+      "name": "Desplazamiento a la derecha (op = 6)", "points": 1,
+      "steps": [
+        { "sw": "0x0181", "btn": 6, "expect_led": "0x0040", "expect_seg": "0x6040" },
+        { "sw": "0x0F80", "btn": 6, "expect_led": "0x0001", "expect_seg": "0x6001" }
+      ]
+    },
+    {
+      "name": "Menor que (op = 7)", "points": 1,
+      "steps": [
+        { "sw": "0x2010", "btn": 7, "expect_led": "0x0001", "expect_seg": "0x7001" },
+        { "sw": "0x1020", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" },
+        { "sw": "0x7F80", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" },
+        { "sw": "0x0505", "btn": 7, "expect_led": "0x0100", "expect_seg": "0x7000" }
+      ]
+    },
+    {
+      "name": "Cambio de operación sin tocar los operandos", "points": 2,
+      "steps": [
+        { "sw": "0x0F35", "btn": 0, "expect_led": "0x0044" },
+        { "sw": "0x0F35", "btn": 1, "expect_led": "0x0426" },
+        { "sw": "0x0F35", "btn": 2, "expect_led": "0x0005" },
+        { "sw": "0x0F35", "btn": 3, "expect_led": "0x003F" },
+        { "sw": "0x0F35", "btn": 4, "expect_led": "0x003A" },
+        { "sw": "0x0F35", "btn": 5, "expect_led": "0x0280" },
+        { "sw": "0x0F35", "btn": 6, "expect_led": "0x0100" },
+        { "sw": "0x0F35", "btn": 7, "expect_led": "0x0100" }
+      ]
+    }
+  ]
+}

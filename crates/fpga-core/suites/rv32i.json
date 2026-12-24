@@ -1,0 +1,149 @@
+{
+  "name": "Procesador Mini-RV32I",
+  "description": "Seis programas en ensamblador RISC-V ejecutados en el procesador sintetizado: aritmética, memoria, entrada y salida, saltos, Fibonacci y suma de un vector.",
+  "device": "edu1k",
+  "pcf": "set_io clk CLK\nset_io rst RST\nset_io sw[15:0] SW[15:0]\nset_io led[15:0] LED[15:0]\nset_io seg_val[15:0] SEG_VAL[15:0]\nset_io vga_x[5:0] VGA_X[5:0]\nset_io vga_y[5:0] VGA_Y[5:0]\nset_io vga_rgb[11:0] VGA_RGB[11:0]\nset_io vga_we VGA_WE\n",
+  "max_lut4": 600,
+  "max_bram": 3,
+  "max_dsp": 0,
+  "min_fmax_mhz": 30,
+  "forbid_latches": true,
+  "tests": [
+    {
+      "name": "Aritmética y lógica", "points": 3,
+      "steps": [
+        {
+          "bram_program": [
+            "li   t0, 1000",
+            "li   t1, -7",
+            "add  t2, t0, t1       # 993",
+            "sub  t3, t2, t1       # 1000",
+            "and  t4, t3, t2       # 992",
+            "or   t5, t4, t0       # 1000",
+            "slt  t6, t1, t0       # 1",
+            "add  a0, t5, t6       # 1001",
+            "sw   a0, 0xFC(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 12, "expect_led": 1001, "expect_seg": 1001
+        }
+      ]
+    },
+    {
+      "name": "Memoria de datos", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "li   s0, 0x40",
+            "li   t0, 0x5A5",
+            "sw   t0, 0(s0)",
+            "sw   zero, 4(s0)",
+            "lw   t1, 0(s0)",
+            "lw   t2, 4(s0)",
+            "add  a0, t1, t2",
+            "sw   a0, 0xFC(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 10, "expect_led": "0x05A5"
+        }
+      ]
+    },
+    {
+      "name": "Interruptores y saltos", "points": 3,
+      "steps": [
+        {
+          "bram_program": [
+            "bucle: lw   t0, 0xF0(zero)   # SW",
+            "       beq  t0, zero, cero",
+            "       addi t1, t0, 1",
+            "       j    muestra",
+            "cero:  li   t1, 0x7F",
+            "muestra: sw t1, 0xFC(zero)",
+            "       j    bucle"
+          ],
+          "isa": "rv32i", "sw": "0x0123", "cycles": 20, "expect_led": "0x0124"
+        },
+        { "sw": 0, "cycles": 20, "expect_led": "0x007F" },
+        { "reset": true, "sw": "0xFFFF", "cycles": 20, "expect_led": "0x0000" }
+      ]
+    },
+    {
+      "name": "Fibonacci: F(20) = 6765", "points": 4,
+      "steps": [
+        {
+          "bram_program": [
+            "        li   t0, 0",
+            "        li   t1, 1",
+            "        li   t2, 0",
+            "        li   t3, 21",
+            "bucle:  sw   t0, 0(t2)",
+            "        sw   t0, 0xFC(zero)",
+            "        add  t4, t0, t1",
+            "        mv   t0, t1",
+            "        mv   t1, t4",
+            "        addi t2, t2, 4",
+            "        addi t3, t3, -1",
+            "        bnez t3, bucle",
+            "fin:    j    fin"
+          ],
+          "isa": "rv32i", "cycles": 300, "expect_led": 6765, "expect_seg": "0x1A6D"
+        }
+      ]
+    },
+    {
+      "name": "Suma de un vector", "points": 4,
+      "steps": [
+        {
+          "bram_program": [
+            "        li   s0, 0x40",
+            "        addi s1, s0, 32",
+            "        li   t0, 100",
+            "        sw   t0, 0(s0)",
+            "        li   t0, 250",
+            "        sw   t0, 4(s0)",
+            "        li   t0, -50",
+            "        sw   t0, 8(s0)",
+            "        li   t0, 7",
+            "        sw   t0, 12(s0)",
+            "        li   t0, 400",
+            "        sw   t0, 16(s0)",
+            "        li   t0, 13",
+            "        sw   t0, 20(s0)",
+            "        li   t0, 514",
+            "        sw   t0, 24(s0)",
+            "        sw   zero, 28(s0)",
+            "        mv   a0, s0",
+            "        mv   a1, s1",
+            "        jal  ra, suma",
+            "        sw   a0, 0(s1)",
+            "        sw   a0, 0xFC(zero)",
+            "fin:    j    fin",
+            "suma:   li   t1, 0",
+            "bucle:  lw   t2, 0(a0)",
+            "        add  t1, t1, t2",
+            "        addi a0, a0, 4",
+            "        slt  t3, a0, a1",
+            "        bnez t3, bucle",
+            "        mv   a0, t1",
+            "        ret"
+          ],
+          "isa": "rv32i", "cycles": 600, "expect_led": 1234
+        }
+      ]
+    },
+    {
+      "name": "Un píxel en la pantalla", "points": 2,
+      "steps": [
+        {
+          "bram_program": [
+            "lui  t0, 0x522         # y = 20, x = 33",
+            "addi t0, t0, -128        # color #F80",
+            "sw   t0, 0xF8(zero)",
+            "fin: j fin"
+          ],
+          "isa": "rv32i", "cycles": 8, "expect_vga_pixel": [{"x": 33, "y": 20, "rgb": "#F80"}, {"x": 34, "y": 20, "rgb": "#000"}]
+        }
+      ]
+    }
+  ]
+}
