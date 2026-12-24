@@ -76,7 +76,8 @@ fn stmt(d: &Design, s: &Stmt, seq: bool) -> C {
         Stmt::Assign { lhs, rhs, blocking, loc } => {
             expr(d, rhs)?;
             lvalue(d, lhs, false, seq)?;
-            ensure(!(*blocking && matches!(lhs, LValue::Mem { .. })), || "memoria bloqueante".into())?;
+            // Solo un proceso secuencial puede escribir en una memoria con `=`.
+            ensure(!*blocking || seq || !matches!(lhs, LValue::Mem { .. }), || "memoria bloqueante".into())?;
             ensure(rhs.width == lhs.width(), || format!("anchos en {loc:?}"))
         }
         Stmt::If { cond, then_s, else_s, .. } => {

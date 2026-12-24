@@ -34,6 +34,9 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
     la nota `MEM_AS_REGS`; si no, error `MULTI_WRITE`/`MEM_RESET`. Es una reescritura `Design` → `Design` interna de
     `synth` (`memregs.rs`): `BehavioralSim` ejecuta el diseño original, así que la equivalencia también la valida. Las
     palabras aparecen como señales `regs[i]`, no en el visor de memorias. Dos `always` sobre una memoria: siempre error.
+    Escribir con `=` tiene la semántica del estándar: si el propio proceso lee después la palabra, `synth` adelanta el
+    dato con un multiplexor y la memoria sigue en BRAM; si no la lee, equivale a `<=` (`elab/memorder.rs`). Mezclar `=` y
+    `<=` sobre la misma memoria pide biestables (`MEM_MIXED` si no caben).
 12. **División y resto**: `Div/Rem` (con y sin signo) en la IR y divisor de restauración combinacional en `synth`, con
     la nota `DIVISION`. Entre cero (`x` en Verilog): cociente todo unos y resto = dividendo. Entre una constante 0: error.
 13. **Bancos de pruebas en el mismo fichero**: un módulo sin puertos y con `#`, `$tarea`, `forever` o `wait` se salta

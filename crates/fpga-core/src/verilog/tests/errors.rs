@@ -186,6 +186,45 @@ fn warnings() {
     );
 }
 
+/// `=` en una memoria solo se conserva cuando su orden se nota dentro del propio proceso.
+#[test]
+fn blocking_memory_writes_keep_their_order_only_when_it_matters() {
+    use crate::design::{LValue, Stmt};
+    fn blocking(s: &Stmt) -> usize {
+        match s {
+            Stmt::Block(v) => v.iter().map(blocking).sum(),
+            Stmt::Assign { lhs: LValue::Mem { .. }, blocking, .. } => *blocking as usize,
+            Stmt::Assign { .. } => 0,
+            Stmt::If { then_s, else_s, .. } => blocking(then_s) + else_s.as_deref().map_or(0, blocking),
+            Stmt::Case { arms, default, .. } => {
+                arms.iter().map(|a| blocking(&a.body)).sum::<usize>() + default.as_deref().map_or(0, blocking)
+            }
+        }
+    }
+    for (body, expected) in [
+        ("q = m[a]; m[a] = d;", 0),
+        ("m[a] = d; q = m[b];", 1),
+        ("m[0] = d; q = m[1];", 0),
+        ("m[0] = d; q = m[0];", 1),
+        ("m[1] = d; q = m[b];", 1),
+        ("if (d[0]) m[a] = d; else q = m[b];", 0),
+        ("if (d[0]) m[a] = d; q = m[b];", 1),
+        ("case (a) 0: m[a] = d; 1: q = m[b]; default: m[b] = d; endcase", 0),
+        ("case (a) 0: m[a] = d; default: ; endcase if (m[b] == 0) q = 1;", 1),
+        ("m[a] = d; m[m[b]] = 1;", 2),
+        ("m[a] = d; m[a] <= 1;", 1),
+        ("for (i = 3; i > 0; i = i - 1) m[i] = m[i-1]; m[0] = d;", 0),
+        ("for (i = 1; i < 4; i = i + 1) m[i] = m[i-1];", 3),
+    ] {
+        let src = format!(
+            "module t(input clk, input [1:0] a, b, input [3:0] d, output reg [3:0] q); reg [3:0] m [0:3]; integer i;
+             always @(posedge clk) begin {body} end endmodule"
+        );
+        let (d, _) = crate::verilog::compile_verilog(&src, None).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        assert_eq!(blocking(&d.processes[0].body), expected, "{body}");
+    }
+}
+
 #[test]
 fn common_idioms_are_silent() {
     clean("module t #(parameter N = 10) (input clk, input [3:0] a, input signed [7:0] s, output reg [3:0] q, output reg [7:0] w, output [7:0] z);

@@ -196,6 +196,8 @@ pub(super) enum Reason {
     ManyWrites,
     /// La escribe el reset asíncrono.
     AsyncReset,
+    /// El mismo proceso la escribe con `=` y con `<=`.
+    Mixed,
 }
 
 /// Memorias con un acceso imposible para una BRAM y el primer punto del código donde ocurre.

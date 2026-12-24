@@ -1018,3 +1018,105 @@ assign p0 = w14;
 assign p1 = w15;
 assign p2 = w16;
 endmodule
+
+module gcd(input clk, rst, go, input [7:0] a, b, output reg [7:0] x, y, output listo);
+  initial begin x = 0; y = 0; end
+  assign listo = y == 0;
+  always @(posedge clk) if (rst) begin x <= 0; y <= 0; end else if (go) begin x <= a; y <= b; end
+    else if (y != 0) begin x <= y; y <= x % y; end
+endmodule
+
+module sdiv(input signed [7:0] a, input signed [4:0] b, input [11:0] n, output signed [7:0] q, r, output signed [11:0] w, output [3:0] c, d, u, output signed [7:0] h);
+  wire signed [4:0] bs = b == 0 ? 5'sd1 : b;
+  assign q = a / bs, r = a % bs, w = a / bs + a % bs;
+  assign c = n / 100 % 10, d = n / 10 % 10, u = n % 10, h = a / 2 - (a >>> 1);
+endmodule
+
+module regs4r(input clk, rst, we, input [4:0] wa, ra0, ra1, ra2, ra3, input [39:0] wd, output [39:0] r0, r1, output reg [39:0] r2, output signed [7:0] r3);
+  reg signed [39:0] m [0:31]; integer i; initial for (i=0;i<32;i=i+1) m[i] = {i[7:0], 32'hdead0000 + i};
+  always @(posedge clk) if (we) m[wa] <= wd;
+  assign r0 = m[ra0], r1 = ra1 == 0 ? 0 : m[ra1], r3 = m[ra3] >>> 32;
+  initial r2 = 0; always @(posedge clk) if (rst) r2 <= 0; else r2 <= m[ra2];
+endmodule
+
+module be512(input clk, input [2:0] be, input [9:0] a, b, c, input [23:0] d, output [23:0] q, output reg [23:0] p, output [7:0] r);
+  reg [23:0] m [0:599]; integer i, k; initial begin p = 0; for (i=0;i<600;i=i+1) m[i] = i * 24'h010305; end
+  wire [9:0] ax = a % 10'd600, bx = b % 10'd600, cx = c % 10'd600;
+  always @(posedge clk) begin for (k=0;k<3;k=k+1) if (be[k]) m[ax][8*k +: 8] <= d[8*k +: 8]; p <= m[bx]; end
+  assign q = m[ax], r = m[cx][15:8];
+endmodule
+
+module regmem(input clk, input rst_n, input we, re, input [2:0] wa, ra, input [12:0] d, output reg [12:0] q, output [12:0] a, b, c, output [3:0] cnt);
+  reg [12:0] m [1:6]; integer i; reg [3:0] n;
+  initial begin n = 0; q = 0; for (i=1;i<=6;i=i+1) m[i] = 100*i; end
+  wire [2:0] w = wa % 6 + 1, r = ra % 6 + 1;
+  always @(posedge clk or negedge rst_n) if (!rst_n) begin n <= 0; q <= 0; for (i=1;i<=6;i=i+1) m[i] <= i; end
+    else begin if (we) begin m[w] <= d; m[r][3:0] <= d[12:9]; n <= n + 1; end if (re) q <= m[r]; end
+  assign a = m[r], b = m[3], c = m[w] ^ m[r], cnt = n;
+endmodule
+
+module memsigno(input clk, we, wh, input [2:0] a, b, input s, input signed [3:0] d, output reg [11:0] q, output [11:0] y, output signed [3:0] z);
+  // Escritura parcial con extensión de signo y dirección con más valores que palabras.
+  reg [11:0] m [0:5]; integer i; initial begin q = 0; for (i = 0; i < 6; i = i + 1) m[i] = i * 83 + 9; end
+  wire [2:0] w = a % 6, r = b % 6;
+  always @(posedge clk) begin if (we) m[w][5:0] <= $signed(s); if (wh) m[w][11:6] <= d; q <= m[r]; end
+  assign y = m[r], z = $signed(m[w][9:6]) >>> 1;
+endmodule
+
+module latch2(input g, h, clr, input [4:0] d, output reg [4:0] q, output reg signed [3:0] s, output [4:0] t);
+  initial begin q = 5'b10110; s = -3; end
+  always @* if (g) q = d; else if (h) q[1:0] = d[4:3];
+  always @(*) if (clr) s = 0; else if (h & ~g) s = d;
+  assign t = q ^ s;
+endmodule
+
+module satura #(parameter W = 8, N = 5)(input signed [W-1:0] x, output reg signed [N-1:0] y, output ov);
+  assign ov = x > $signed({1'b0,{(N-1){1'b1}}}) || x < $signed({1'b1,{(N-1){1'b0}}});
+  always @* if (ov) y = {x[W-1], {(N-1){~x[W-1]}}}; else y = x[N-1:0];
+endmodule
+module conexiones(input signed [6:0] a, b, input [3:0] u, v, output signed [4:0] y0, y1, output signed [9:0] y2, output y3, output [2:0] o, output [3:0] y4, y5);
+  satura s0(.x(a + b), .y(y0), .ov(o[0]));
+  satura #(.W(9)) s1(a - b, y1, o[1]);
+  satura #(.W(4), .N(3)) s2(.x(a * b), .y(y2), .ov(o[2]));
+  satura #(.W(12), .N(4)) s3(.x({u, v} + 8'd200), .y(y4), .ov(y3));
+  satura #(.W(12), .N(4)) s4(.x(u ? ~v : -a), .y(y5), .ov());
+endmodule
+
+module funcs(input [15:0] x, input [3:0] n, output [4:0] pc, output [15:0] rev, output [3:0] lz, output [15:0] rot, output signed [8:0] med);
+  function [4:0] pop(input [15:0] v); integer i; begin pop = 0; for (i=0;i<16;i=i+1) pop = pop + v[i]; end endfunction
+  function [15:0] rv; input [15:0] v; integer i; for (i=0;i<16;i=i+1) rv[i] = v[15-i]; endfunction
+  function [3:0] clz(input [15:0] v); integer i; begin clz = 15; for (i=0;i<16;i=i+1) if (v[i]) clz = 15 - i; end endfunction
+  function signed [8:0] avg(input signed [7:0] a, b); avg = (a + b) >>> 1; endfunction
+  assign pc = pop(x), rev = rv(x), lz = clz(x), rot = (x << n) | (x >> (16 - n)), med = avg(x[7:0], x[15:8]);
+endmodule
+
+module membloq(input clk, we, input [2:0] a, b, input [7:0] d, output reg [7:0] q, r, output [7:0] y);
+  reg [7:0] m [0:7]; integer i; initial begin q = 0; r = 0; for (i = 0; i < 8; i = i + 1) m[i] = i * 17; end
+  always @(posedge clk) begin q = m[a]; if (we) m[a] = d; r = m[b]; if (we) m[b] = r + q; end
+  assign y = m[a];
+endmodule
+
+module mediana(input clk, input en, input [3:0] x, output [3:0] mx, output reg [3:0] med, output [6:0] sum);
+  reg [3:0] w [0:4]; reg [3:0] t [0:4]; reg [3:0] k; reg [6:0] ac; integer i, j;
+  initial begin for (i = 0; i < 5; i = i + 1) begin w[i] = 0; t[i] = 0; end med = 0; end
+  always @(posedge clk) if (en) begin w[0] <= x; for (i = 1; i < 5; i = i + 1) w[i] <= w[i-1]; end
+  always @(posedge clk) begin
+    for (i = 0; i < 5; i = i + 1) t[i] = w[i];
+    for (i = 0; i < 4; i = i + 1) for (j = 0; j < 4 - i; j = j + 1) if (t[j] > t[j+1]) begin k = t[j]; t[j] = t[j+1]; t[j+1] = k; end
+    med <= t[2];
+  end
+  assign sum = w[0] + w[1] + w[2] + w[3] + w[4], mx = t[4];
+endmodule
+
+module adelanto(input clk, we, wp, input [3:0] a, b, input [9:0] d, output reg [9:0] q, r, output reg [4:0] s, output [9:0] y);
+  reg [9:0] m [0:15]; reg [9:0] h; integer i;
+  initial begin q = 0; r = 0; s = 0; for (i = 0; i < 16; i = i + 1) m[i] = i * 61; end
+  always @(posedge clk) begin
+    h = m[a];
+    if (we) m[a] = d + h; else if (wp) m[a][6:2] = d[4:0];
+    q <= m[a];
+    r <= m[b] ^ h;
+    if (m[b] > m[a]) s <= m[4'd5];
+  end
+  assign y = m[b];
+endmodule

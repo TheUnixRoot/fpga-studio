@@ -265,8 +265,13 @@ impl<'a, 's> Elab<'a, 's, '_> {
         }
     }
 
-    fn push_process(&mut self, kind: ProcessKind, body: Vec<IrStmt>, loc: Loc) {
-        self.design.processes.push(Process { kind, body: IrStmt::Block(body), loc });
+    fn push_process(&mut self, mut kind: ProcessKind, body: Vec<IrStmt>, loc: Loc) {
+        let mut body = IrStmt::Block(body);
+        memorder::relax(&mut body);
+        if let ProcessKind::Seq { async_reset: Some(r), .. } = &mut kind {
+            memorder::relax(&mut r.body);
+        }
+        self.design.processes.push(Process { kind, body, loc });
     }
 
     fn edge(&mut self, scope: ScopeId, e: &Expr<'s>, posedge: bool) -> R<Edge> {
@@ -454,7 +459,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
                 let msg = "una concatenación con palabras de memoria solo se puede asignar con '<='";
                 return self.error("UNSUPPORTED", msg, loc);
             }
-            let msg = "la escritura en memoria con '=' se trata como no bloqueante: usa '<='";
+            let msg = "asignación bloqueante '=' a una memoria: usa '<=' para describir una RAM";
             self.diags.warn("MIXED_ASSIGN", msg, loc);
         } else if blocking == self.proc.seq && !self.proc.mixed_warned && !self.is_scratch(&lhs) {
             self.proc.mixed_warned = true;
@@ -466,7 +471,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
             self.diags.warn("MIXED_ASSIGN", msg, loc);
         }
         self.count_nodes(fold::size(&rhs) + lvalue_nodes(&lhs), loc)?;
-        out.push(IrStmt::Assign { lhs, rhs, blocking: blocking && !memory, loc });
+        out.push(IrStmt::Assign { lhs, rhs, blocking, loc });
         Ok(())
     }
 

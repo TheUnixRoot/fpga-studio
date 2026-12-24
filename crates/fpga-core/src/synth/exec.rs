@@ -41,6 +41,8 @@ pub(super) struct MemWrite {
     pub en: Vec<Lit>,
     pub addr: Vec<Lit>,
     pub data: Vec<Lit>,
+    /// Hecha con `=`: las lecturas posteriores del proceso ya la ven.
+    pub blocking: bool,
 }
 
 impl MemWrite {
@@ -185,7 +187,7 @@ impl Lowerer<'_> {
             ExprKind::Signal(s) => self.read(*s, 0, e.width),
             ExprKind::MemRead { mem, addr } => {
                 let a = self.eval(addr)?;
-                self.read_memory(*mem, a)
+                self.read_written(*mem, a)
             }
             ExprKind::Slice { base, lsb } => self.eval_slice(base, *lsb, e.width)?,
             ExprKind::DynSlice { base, offset } => {
@@ -398,7 +400,7 @@ impl Lowerer<'_> {
                         }
                     }
                 }
-                LValue::Mem { .. } => self.write_memory(id, index, lsb as usize, &v),
+                LValue::Mem { .. } => self.write_memory(id, index, lsb as usize, &v, blocking),
                 _ => {}
             }
             self.g.charge(v.len() / 4 + 1);
@@ -421,10 +423,29 @@ impl Lowerer<'_> {
             self.env.set(t + i, new);
         }
     }
-    fn write_memory(&mut self, mem: MemId, addr: Vec<Lit>, lsb: usize, v: &[Lit]) {
+    /// Lectura de una palabra tal como la ve el proceso: si acaba de escribirla con `=`, un multiplexor
+    /// adelanta el dato nuevo, que la memoria no tendrá hasta el flanco.
+    fn read_written(&mut self, mem: MemId, addr: Vec<Lit>) -> Vec<Lit> {
+        let old = self.read_memory(mem, addr.clone());
+        let Some(w) = self.env.mems.get(&mem).filter(|w| w.blocking && w.enabled()).cloned() else { return old };
+        let depth = self.d.memories[mem].depth;
+        let mut hit = self.g.equal(&addr, &w.addr);
+        if !depth.is_power_of_two() {
+            // Fuera de la memoria no se escribe nada y se lee 0.
+            let end: Vec<Lit> = (0..addr.len()).map(|i| Lit::constant(depth >> i & 1 == 1)).collect();
+            let inside = self.g.less(&addr, &end, false);
+            hit = self.g.and(hit, inside);
+        }
+        let forward = |(old, (&en, &new)): (Lit, (&Lit, &Lit))| {
+            let take = self.g.and(hit, en);
+            self.g.mux(take, new, old)
+        };
+        old.into_iter().zip(w.en.iter().zip(&w.data)).map(forward).collect()
+    }
+    fn write_memory(&mut self, mem: MemId, addr: Vec<Lit>, lsb: usize, v: &[Lit], blocking: bool) {
         let w = self.d.memories[mem].width as usize;
         let prev = self.env.mems.get(&mem).filter(|p| p.enabled()).cloned();
-        let mut new = MemWrite { en: vec![Lit::FALSE; w], data: vec![Lit::FALSE; w], addr };
+        let mut new = MemWrite { en: vec![Lit::FALSE; w], data: vec![Lit::FALSE; w], addr, blocking };
         if let Some(p) = prev {
             if p.addr == new.addr {
                 new = (*p).clone();
@@ -595,7 +616,7 @@ impl Lowerer<'_> {
         let mut all: Vec<(Vec<u32>, bool, Rc<MemWrite>)> =
             legs.iter().map(|(a, w)| (vec![*a], false, w.clone())).collect();
         if legs.len() < reachable {
-            let idle = MemWrite { en: vec![Lit::FALSE; w], addr: Vec::new(), data: Vec::new() };
+            let idle = MemWrite { en: vec![Lit::FALSE; w], addr: Vec::new(), data: Vec::new(), blocking: false };
             all.push((Vec::new(), true, base.unwrap_or_else(|| Rc::new(idle))));
         }
         let class = |(arms, rest, _): &(Vec<u32>, bool, Rc<MemWrite>), val: Vec<Lit>| Class {
@@ -614,7 +635,8 @@ impl Lowerer<'_> {
         };
         let data = self.g.select(sw, all.iter().map(|l| class(l, fill(&l.2))).collect());
         if !all.is_empty() {
-            self.env.set_mem(mem, MemWrite { en, addr, data });
+            let blocking = all.iter().any(|l| l.2.blocking);
+            self.env.set_mem(mem, MemWrite { en, addr, data, blocking });
         }
     }
 

@@ -12,7 +12,8 @@
 //!   proceso, una asignación bloqueante (`blocking`) es visible para las sentencias posteriores del
 //!   mismo proceso, y una no bloqueante no lo es. Al final se consolidan todas las escrituras.
 //! * Si `async_reset` existe y está activo, se ejecuta `async_reset.body` en lugar de `body`.
-//! * Las escrituras en memoria solo aparecen en procesos `Seq` y siempre son no bloqueantes.
+//! * Las escrituras en memoria solo aparecen en procesos `Seq`. Son bloqueantes únicamente si el mismo
+//!   proceso puede leer después la palabra escrita; en otro caso se dan ya como no bloqueantes.
 //! * Un proceso `Comb` se reevalúa hasta que el diseño se estabiliza; sus asignaciones son bloqueantes.
 //!   (Una asignación `<=` en un `Comb` se trata como `blocking = false`: visible al terminar el proceso.)
 

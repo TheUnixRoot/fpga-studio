@@ -660,6 +660,18 @@ fn word_model(op: &str, a: (u64, u32, bool), b: (u64, u32, bool), yw: u32) -> u6
         "add" => x + y,
         "sub" => x - y,
         "mul" => x * y,
+        "div" | "mod" if y == 0 => {
+            // Sin definir en Verilog: cociente con todos los bits a 1 (en magnitud) y resto = dividendo.
+            let width = a.1.max(b.1).max(yw);
+            let q = (1i128 << width) - 1;
+            match op {
+                "mod" => x,
+                _ if x < 0 => -q,
+                _ => q,
+            }
+        }
+        "div" => x / y,
+        "mod" => x % y,
         "eq" | "eqx" => i128::from(x == y),
         "ne" | "nex" => i128::from(x != y),
         "lt" => i128::from(x < y),
@@ -700,6 +712,8 @@ fn word_level_operators() {
         "add",
         "sub",
         "mul",
+        "div",
+        "mod",
         "eq",
         "ne",
         "eqx",
@@ -1095,11 +1109,11 @@ fn errors_name_the_culprit() {
     assert!(codes(&e) == ["MEM_NOT_COLLECTED"] && e[0].message.contains("memory_collect"));
 
     let mut j = single("SB_MAC16", json!({}), &[], &[]);
-    j["modules"]["m"]["cells"]["v"] = json!({"type": "$div"});
-    j["modules"]["m"]["cells"]["w"] = json!({"type": "$div"});
+    j["modules"]["m"]["cells"]["v"] = json!({"type": "$macc"});
+    j["modules"]["m"]["cells"]["w"] = json!({"type": "$macc"});
     let e = err(&j.to_string());
     assert_eq!(codes(&e), ["UNSUPPORTED_CELL"]);
-    for part in ["SB_MAC16 (x1)", "$div (x2)", "synth_ice40", "synth -lut 4"] {
+    for part in ["SB_MAC16 (x1)", "$macc (x2)", "synth_ice40", "synth -lut 4"] {
         assert!(e[0].message.contains(part), "{}", show(&e));
     }
 
@@ -1186,8 +1200,8 @@ fn hostile_sizes_are_rejected() {
     ];
     let ports = [("A", 1), ("B", 1), ("S", 1), ("D", 1), ("CLK", 1), ("EN", 1)];
     let kinds = [
-        "$add", "$mul", "$shl", "$mux", "$pmux", "$bmux", "$demux", "$lut", "$dff", "$dlatch", "$slice", "$alu", "$fa",
-        "$mem_v2", "$mem",
+        "$add", "$mul", "$div", "$shl", "$mux", "$pmux", "$bmux", "$demux", "$lut", "$dff", "$dlatch", "$slice",
+        "$alu", "$fa", "$mem_v2", "$mem",
     ];
     let names = [
         "A_WIDTH", "B_WIDTH", "Y_WIDTH", "WIDTH", "S_WIDTH", "OFFSET", "SIZE", "ABITS", "RD_PORTS", "WR_PORTS", "LUT",

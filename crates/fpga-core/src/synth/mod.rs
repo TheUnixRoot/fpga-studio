@@ -98,16 +98,19 @@ pub fn lower(design: &Design) -> Result<(LogicDesign, Vec<Diagnostic>), Vec<Diag
 ///
 /// Las memorias pequeñas con accesos imposibles para una BRAM se convierten en registros (ver `memregs`).
 pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
-    let mut lw = Lowerer::new(design, &[]);
-    lw.run()?;
-    if lw.unmappable.is_empty() {
-        return lw.finish();
+    let mut pending = mixed_memories(design);
+    if pending.is_empty() {
+        let mut lw = Lowerer::new(design, &[]);
+        lw.run()?;
+        if lw.unmappable.is_empty() {
+            return lw.finish();
+        }
+        pending = lw.unmappable;
     }
     let mut converted = Unmappable::new();
     let mut notes = Vec::new();
     // Al convertir una memoria cambian las direcciones que dependen de ella y podría dejar de demostrarse
     // que las escrituras de otra son excluyentes: se repite hasta que no aparezca ninguna más.
-    let mut pending = std::mem::take(&mut lw.unmappable);
     for _ in 0..memregs::MAX_PASSES {
         notes.extend(register_memories(design, &pending, &converted)?);
         converted.append(&mut pending);
@@ -125,6 +128,24 @@ pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
     let msg = "las direcciones de escritura de las memorias dependen unas de otras de forma demasiado enrevesada";
     let loc = pending.values().next().map_or(Loc::default(), |w| w.1);
     Err(vec![Diagnostic::error(Stage::Synth, "MULTI_WRITE", msg, loc)])
+}
+
+/// Memorias que un mismo proceso escribe con `=` y con `<=`: hay dos versiones de cada palabra.
+fn mixed_memories(d: &Design) -> Unmappable {
+    let mut found = Unmappable::new();
+    for p in &d.processes {
+        let mut kind = BTreeMap::new();
+        for_each_assign(&p.body, |lhs, blocking, loc| {
+            lvalue_parts(lhs, |l| {
+                if let LValue::Mem { mem, .. } = l {
+                    if *kind.entry(*mem).or_insert(blocking) != blocking {
+                        found.entry(*mem).or_insert((Reason::Mixed, loc));
+                    }
+                }
+            });
+        });
+    }
+    found
 }
 
 /// Aviso informativo de cada memoria que pasa a registros, o errores si alguna es demasiado grande.
@@ -158,6 +179,10 @@ fn register_memories(
             Reason::AsyncReset => (
                 "MEM_RESET",
                 "se escribe en el reset asíncrono y el contenido de un bloque BRAM no se puede borrar así",
+            ),
+            Reason::Mixed => (
+                "MEM_MIXED",
+                "se escribe con '=' y con '<=' en el mismo bloque y un bloque BRAM solo hace una escritura por flanco",
             ),
         };
         total = ids.iter().map(bits).fold(total, u32::saturating_add);
