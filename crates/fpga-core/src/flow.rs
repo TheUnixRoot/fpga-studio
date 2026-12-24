@@ -8,7 +8,7 @@ use crate::device::{devices, Device, BELS_PER_CLB};
 use crate::error::{Diagnostic, Loc, Stage};
 use crate::netlist::Netlist;
 use crate::pnr::{self, PnrError, PnrResult, ResourceUsage};
-use crate::sim::netlist_clock_bits;
+use crate::sim::ClockPorts;
 use crate::softcore_asm::Isa;
 use crate::sta::{self, TimingReport};
 use crate::synth::{self, Lowered, SynthOptions, SynthOutput, SynthStats};
@@ -270,9 +270,9 @@ fn compile_inner(req: CompileRequest<'_>, options: FlowOptions, suggest: bool) -
     }
 
     let auto;
-    let mut clocks = Vec::new();
+    let mut clocks = ClockPorts::default();
     let pcf_text = if req.pcf.trim_start_matches('\u{feff}').trim().is_empty() {
-        clocks = netlist_clock_bits(&netlist);
+        clocks = ClockPorts::of(&netlist);
         auto = board::auto_pcf_with(&netlist.ports, &clocks);
         let info = |code, msg| Diagnostic::info(Stage::Pcf, code, msg, Loc::default());
         let msg = "No hay restricciones .pcf: los pines se han asignado automáticamente por nombre de puerto";

@@ -78,8 +78,9 @@ impl Workbench {
 
     /// Como [`new`](Self::new), con el puerto serie a otra velocidad.
     pub fn with_uart(compiled: Arc<Compiled>, cycles_per_bit: u32) -> Result<Self, Diagnostic> {
-        let uart = Uart::new(cycles_per_bit)?;
-        Ok(Workbench { uart, ..Self::new(compiled)? })
+        let mut w = Self::new(compiled)?;
+        w.set_uart_cycles_per_bit(cycles_per_bit)?;
+        Ok(w)
     }
 
     pub fn compiled(&self) -> &Arc<Compiled> {
@@ -135,7 +136,12 @@ impl Workbench {
         self.sim.reset();
         self.board.clear_outputs();
         self.trace.clear();
-        self.refresh()
+        self.refresh()?;
+        // Si `UART_TX` está ya en reposo, un inicio en el primer ciclo (`assign tx = rx`) es un inicio.
+        if let Some(tx) = self.taps.uart.tx {
+            self.uart.sample(self.sim.net(tx));
+        }
+        Ok(())
     }
 
     /// Lleva los mandos de la placa al diseño, estabiliza y refresca LED, visualizador y captura.

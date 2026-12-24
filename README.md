@@ -356,7 +356,7 @@ El **Modo Turbo Display** ejecuta una ráfaga de ciclos por fotograma (4096 pint
 misma. Los bytes enviados esperan en una cola a que avance el reloj.
 
 Sin `.pcf`, los pines se asignan por el nombre de los puertos y se indica con una nota. `CLK` va al
-puerto que se llame como un reloj (`clk`, `clock`…) o, si no hay ninguno, al que el diseño use como tal. Un segundo reloj
+puerto que el diseño use como reloj; si hay varios, tiene preferencia el que además se llame así (`clk`, `clock`…). Un segundo reloj
 acaba en un interruptor, con un aviso.
 
 ## Evaluador de prácticas
@@ -436,7 +436,7 @@ errores. Con `--json`, los errores también salen en JSON.
 | `GET /api/board/uart` | Texto recibido, bytes en cola y errores de trama |
 | `POST /api/board/uart/send` | `text?`, `bytes?`, `uart_cycles_per_bit?` |
 | `GET /api/grade/presets` | Las suites incluidas |
-| `POST /api/grade` | `source`, `suite` o `preset`, y las opciones de `/api/synthesize` |
+| `POST /api/grade` | `source`, `suite` o `preset`, y las opciones de `/api/synthesize` salvo `uart_cycles_per_bit`, que va en la suite |
 
 Las rutas de `sim` aceptan además `samples`, `signals`, `bram`, `vga_since` y `uart_since`: qué debe llevar la respuesta. En
 `vga_since` va la `revision` de la última imagen recibida, para no repetirla. Una evaluación que agota el tiempo del

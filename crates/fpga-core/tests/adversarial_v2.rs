@@ -347,6 +347,20 @@ fn enables_and_buttons_are_not_the_board_clock() {
         let (_, c) = count(&src, "", 1);
         assert!(c.pcf.contains("set_io clk CLK") && has(&c, "CLOCK_PIN"), "{}", c.pcf);
     }
+    // Un nombre de reloj no basta: aquí es un dato y el reloj de verdad es otro.
+    for (clk, data) in
+        [("osc", "clock_set"), ("MAX10_CLK1_50", "ps2_clk"), ("ck", "sclk"), ("pulso", "clk_div"), ("xtal", "clk_rst")]
+    {
+        for use_as in ["posedge CK) if (D", "posedge CK or posedge D) if (D"] {
+            let head = use_as.replace("CK", clk).replace('D', data);
+            let src = format!(
+                "module t(input {data}, input {clk}, output reg [7:0] led);
+                 always @({head}) led <= 0; else led <= led + 1; endmodule"
+            );
+            let (led, c) = count(&src, "", 20);
+            assert_eq!(led, 20, "{src}\n{}", c.pcf);
+        }
+    }
     let button = "module t(input pulsador, output reg [7:0] led); always @(posedge pulsador) led <= led + 1; endmodule";
     let (led, c) = count(button, "", 9);
     assert!(led == 0 && c.pcf.contains("set_io pulsador BTN[0]"), "{}", c.pcf);
@@ -354,4 +368,20 @@ fn enables_and_buttons_are_not_the_board_clock() {
     let vector = "module t(input [1:0] c, output reg [7:0] led); always @(posedge c[0]) led <= led + 1; endmodule";
     let (_, c) = count(vector, "", 1);
     assert!(c.diagnostics.iter().any(|d| d.code == "CLOCK_PIN" && d.message.contains("'c[0]'")), "{:?}", c.diagnostics);
+}
+
+/// El primer carácter llega entero aunque se envíe antes del primer ciclo; una línea a 0 desde el encendido, no cuenta.
+#[test]
+fn a_combinational_loopback_echoes_from_the_first_cycle() {
+    let pcf = "set_io clk CLK\nset_io rx UART_RX\nset_io tx UART_TX";
+    for (tx, want) in [("rx", "hola"), ("1'b0", "")] {
+        let src = format!("module v(input clk, input rx, output tx); assign tx = {tx}; endmodule");
+        let c = Arc::new(flow_pcf(&src, "tiny256", pcf, FlowOptions::default()).expect("compila"));
+        for n in [2, 3, 8, 100] {
+            let mut w = Workbench::with_uart(c.clone(), n).expect("placa");
+            w.uart_send(b"hola").expect("cola");
+            w.run_burst(u64::from(n) * 45, true, &mut || true).expect("simula");
+            assert_eq!((w.uart().received_text().as_str(), w.uart().framing_errors()), (want, 0), "{tx} a {n}");
+        }
+    }
 }

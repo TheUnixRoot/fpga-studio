@@ -702,9 +702,45 @@ fn clock_ports_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<String> {
     bits.filter(|&(p, _)| nl.ports[p].nets.len() == 1).map(|(p, _)| nl.ports[p].name.clone()).collect()
 }
 
-/// Como [`netlist_clock_ports`], con los bits de los puertos vectoriales: `(puerto, bit)`, en orden.
-pub(crate) fn netlist_clock_bits(netlist: &Netlist) -> Vec<(usize, usize)> {
-    netlist.drivers().map(|d| clock_bits_of(netlist, &d)).unwrap_or_default()
+/// Bits de entrada `(puerto, bit)` que mueven los elementos secuenciales, en orden.
+#[derive(Debug, Clone, Default)]
+pub struct ClockPorts {
+    /// Son directamente el reloj de alguno, como en [`netlist_clock_ports`].
+    pub direct: Vec<(usize, usize)>,
+    /// Intervienen en un reloj a través de lógica (`clk & en`) o entran en un latch.
+    pub gated: Vec<(usize, usize)>,
+}
+
+impl ClockPorts {
+    pub fn of(nl: &Netlist) -> ClockPorts {
+        let Ok(drivers) = nl.drivers() else { return ClockPorts::default() };
+        let direct = clock_bits_of(nl, &drivers);
+        let latches = nl.luts.iter().filter(|l| l.latch).map(|l| l.output);
+        let mut pending: Vec<NetId> = clock_nets(nl).chain(latches).collect();
+        let (mut seen, mut found) = (HashSet::new(), BTreeSet::new());
+        while let Some(net) = pending.pop() {
+            if !seen.insert(net) {
+                continue;
+            }
+            match drivers[net as usize] {
+                Some(Driver::Input { port, bit }) => {
+                    found.insert((port, bit));
+                }
+                Some(Driver::Lut(l)) => pending.extend(nl.luts[l].used_inputs()),
+                _ => {}
+            }
+        }
+        let gated = found.into_iter().filter(|b| !direct.contains(b)).collect();
+        ClockPorts { direct, gated }
+    }
+}
+
+fn clock_nets(nl: &Netlist) -> impl Iterator<Item = NetId> + '_ {
+    let ffs = nl.dffs.iter().map(|d| d.clk);
+    let reads = nl.brams.iter().flat_map(|b| b.read_ports.iter().filter_map(|r| r.clk));
+    let writes = nl.brams.iter().filter_map(|b| b.write_port.as_ref()).map(|w| w.clk);
+    let products = nl.dsps.iter().filter_map(|d| d.clk);
+    ffs.chain(reads).chain(writes).chain(products)
 }
 
 fn clock_bits_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<(usize, usize)> {
@@ -728,11 +764,7 @@ fn clock_bits_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<(usize, usize)
         }
         found
     };
-    let ffs = nl.dffs.iter().map(|d| d.clk);
-    let reads = nl.brams.iter().flat_map(|b| b.read_ports.iter().filter_map(|r| r.clk));
-    let writes = nl.brams.iter().filter_map(|b| b.write_port.as_ref()).map(|w| w.clk);
-    let products = nl.dsps.iter().filter_map(|d| d.clk);
-    let clocks = trace(ffs.chain(reads).chain(writes).chain(products).collect());
+    let clocks = trace(clock_nets(nl).collect());
     let resets = trace(nl.dffs.iter().filter_map(|d| d.rst).chain(nl.dsps.iter().filter_map(|d| d.rst)).collect());
     clocks.difference(&resets).copied().collect()
 }

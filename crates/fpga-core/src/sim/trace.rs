@@ -199,7 +199,9 @@ impl Trace {
         let all: Vec<&Channel> = extra.iter().chain(self.channels.iter().filter(|c| c.width > 0)).collect();
         let is_clock = |c: &Channel| c.width == 1 && self.clocks.contains(&c.name);
 
-        let mut out = String::from("$date\n    fpga-studio\n$end\n$version\n    fpga-studio 1.0\n$end\n");
+        let mut out =
+            concat!("$date\n    fpga-studio\n$end\n$version\n    fpga-studio ", env!("CARGO_PKG_VERSION"), "\n$end\n")
+                .to_string();
         out.push_str("$timescale 1ns $end\n");
         declare(&mut out, module, &all);
         out.push_str("$enddefinitions $end\n");

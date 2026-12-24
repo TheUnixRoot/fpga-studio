@@ -282,7 +282,7 @@ fn usage(e: &clap::Error) -> ExitCode {
     if !json {
         message += "\nUse --help para ver las opciones";
     }
-    report(Err(message.into()), json);
+    let _ = report(Err(message.into()), json);
     ExitCode::from(2)
 }
 
