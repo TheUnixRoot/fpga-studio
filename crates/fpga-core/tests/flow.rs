@@ -17,7 +17,7 @@ fn run(source: &str, pcf: &str, id: &str) -> Result<Compiled, FlowError> {
 
 #[test]
 fn examples_fit_where_documented() {
-    for e in examples() {
+    for e in &examples()[..6] {
         for d in devices() {
             let r = run(e.verilog, e.pcf, d.id);
             let cpu = e.isa.is_some();
@@ -37,6 +37,25 @@ fn examples_fit_where_documented() {
                     assert!(u.iter().any(|r| r.kind == "LUT4" && r.overflow), "{}: {u:?}", e.id);
                     assert!(u.iter().any(|r| r.kind == "BRAM" && r.overflow), "{}: {u:?}", e.id);
                 }
+            }
+        }
+    }
+}
+
+/// Los ejemplos 07-09 caben desde el chip recomendado en adelante, sin avisos y con todos los pines asignados.
+#[test]
+fn v2_examples_fit_from_the_recommended_device() {
+    for e in &examples()[6..] {
+        let first = devices().iter().position(|d| d.id == e.recommended_device).expect("chip");
+        for (i, d) in devices().iter().enumerate() {
+            match run(e.verilog, e.pcf, d.id) {
+                Ok(c) => {
+                    assert!(i >= first, "{} no debería caber en {}", e.id, d.id);
+                    assert_eq!(c.pins.pins.len(), c.netlist.ports.iter().map(|p| p.nets.len()).sum::<usize>());
+                    let noise: Vec<_> = c.diagnostics.iter().filter(|d| d.severity != Severity::Info).collect();
+                    assert!(noise.is_empty(), "{}: {noise:?}", e.id);
+                }
+                Err(err) => assert!(i < first, "{} en {}: {:?}", e.id, d.id, err.diagnostics),
             }
         }
     }

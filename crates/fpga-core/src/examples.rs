@@ -44,7 +44,7 @@ macro_rules! hdl {
     };
 }
 
-const EXAMPLES: [Example; 6] = [
+const EXAMPLES: [Example; 9] = [
     Example {
         id: "01_alu_8bit",
         title: "ALU de 8 bits",
@@ -110,6 +110,42 @@ const EXAMPLES: [Example; 6] = [
         pcf: hdl!("06_mini_arm32.pcf"),
         isa: Some(Isa::Arm),
         imem: Some("imem"),
+        recommended_device: EDU,
+    },
+    Example {
+        id: "07_vga_bouncing_box",
+        title: "Caja que rebota en pantalla",
+        description:
+            "Genera la imagen píxel a píxel, sin memoria de vídeo: 4096 ciclos por cuadro. SW[1:0] fija la velocidad, \
+                      SW[3:2] los colores y BTNC devuelve la caja al principio.",
+        verilog: hdl!("07_vga_bouncing_box.v"),
+        pcf: hdl!("07_vga_bouncing_box.pcf"),
+        isa: None,
+        imem: None,
+        recommended_device: TINY,
+    },
+    Example {
+        id: "08_uart_echo_fsm",
+        title: "Eco serie (UART)",
+        description:
+            "Receptor y transmisor 8N1 con máquinas de estados y una FIFO entre ambos. Devuelve en mayúsculas lo que \
+                      se escribe en el terminal, aunque los bytes lleguen pegados.",
+        verilog: hdl!("08_uart_echo_fsm.v"),
+        pcf: hdl!("08_uart_echo_fsm.pcf"),
+        isa: None,
+        imem: None,
+        recommended_device: TINY,
+    },
+    Example {
+        id: "09_mini_systolic_2x2",
+        title: "Matriz sistólica 2x2",
+        description:
+            "Cuatro multiplicadores-acumuladores calculan C = A x W y lo pintan como mapa de calor. BTNC cambia de A, \
+                      BTNU y BTND cargan las filas de W desde SW. Un bloque DSP por multiplicador.",
+        verilog: hdl!("09_mini_systolic_2x2.v"),
+        pcf: hdl!("09_mini_systolic_2x2.pcf"),
+        isa: None,
+        imem: None,
         recommended_device: EDU,
     },
 ];
