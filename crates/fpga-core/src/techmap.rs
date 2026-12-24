@@ -386,6 +386,10 @@ impl<'a> Mapper<'a> {
 
 /// Convierte un [`LogicDesign`] ya resuelto en la netlist física.
 pub fn map_to_netlist(d: &LogicDesign, goal: Goal) -> Result<Netlist, Diagnostic> {
+    map_with_fuel(d, goal, EXACT_FUEL)
+}
+
+fn map_with_fuel(d: &LogicDesign, goal: Goal, fuel: u64) -> Result<Netlist, Diagnostic> {
     let too_big = |what: String| Diagnostic::error(Stage::Synth, "TOO_LARGE", what, Loc::default());
     if d.net.len() > MAX_AIG_NODES {
         return Err(too_big(format!(
@@ -394,6 +398,7 @@ pub fn map_to_netlist(d: &LogicDesign, goal: Goal) -> Result<Netlist, Diagnostic
         )));
     }
     let mut m = Mapper::new(d, goal);
+    m.fuel = fuel;
     for p in [Pass::Depth, Pass::Flow, Pass::Flow, Pass::Exact, Pass::Exact] {
         m.run_pass(p);
         m.cover();
@@ -745,9 +750,9 @@ mod tests {
         d.resolve().expect("sin bucles").0
     }
 
-    fn check_random(seed: u64) {
+    fn check_random(seed: u64, fuel: u64) {
         let d = random_design(seed);
-        let nl = map_to_netlist(&d, if seed % 2 == 0 { Goal::Area } else { Goal::Speed }).expect("mapea");
+        let nl = map_with_fuel(&d, if seed % 2 == 0 { Goal::Area } else { Goal::Speed }, fuel).expect("mapea");
         let order = nl.topo_order().expect("acíclica");
         for x in 0..256usize {
             let vals: HashMap<u32, bool> =
@@ -832,7 +837,31 @@ mod tests {
 
     #[test]
     fn mapping_preserves_function() {
-        (1..150).for_each(check_random);
+        (1..150).for_each(|seed| check_random(seed, EXACT_FUEL));
+    }
+
+    /// La pasada de área exacta puede quedarse sin combustible en cualquier nodo.
+    #[test]
+    fn running_out_of_fuel_keeps_function_and_references() {
+        for seed in 1..100 {
+            check_random(seed, seed * 37 % 1500);
+        }
+        for seed in 1..40 {
+            let d = random_design(seed);
+            for (goal, fuel) in [(Goal::Speed, 0), (Goal::Area, seed * 31)] {
+                let mut m = Mapper::new(&d, goal);
+                m.run_pass(Pass::Depth);
+                m.cover();
+                m.fuel = fuel;
+                for _ in 0..2 {
+                    m.run_pass(Pass::Exact);
+                    let kept = m.refs.clone();
+                    m.cover();
+                    assert_eq!(kept, m.refs, "semilla {seed} combustible {fuel}");
+                }
+                assert_eq!(m.fuel, 0);
+            }
+        }
     }
 
     #[test]
