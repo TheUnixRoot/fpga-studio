@@ -1,6 +1,6 @@
 // Barra superior: diseño, chip, síntesis, reloj e indicadores.
 
-import { importFile, loadExample, selectDevice, synthesize } from './design.js';
+import { importFiles, loadExample, selectDevice, synthesize } from './design.js';
 import { reset, setAuto, setHz, step } from './sim.js';
 import { currentExample, deviceById, isDirty, isEdited, on, state } from './store.js';
 import { decimal, faces, h, icon, integer, menuButton, percent, setText } from './ui.js';
@@ -44,16 +44,16 @@ function designBar() {
   const runFaces = faces([icon('chip'), 'Sintetizar y enrutar'], [h('span', { class: 'spinner' }), 'Sintetizando…']);
   const run = h('button', { type: 'button', class: 'btn primary', title: 'Sintetizar, colocar y enrutar (Ctrl+Intro)', onclick: synthesize }, runFaces);
   const file = h('input', {
-    type: 'file', accept: '.json,.v,.sv,.pcf', hidden: true, 'aria-label': 'Fichero que importar',
+    type: 'file', accept: '.json,.v,.sv,.pcf', multiple: true, hidden: true, 'aria-label': 'Fichero que importar',
     onchange: () => {
-      const [f] = file.files;
+      const chosen = [...file.files];
       file.value = '';
-      if (f) importFile(f);
+      if (chosen.length) importFiles(chosen);
     },
   });
   const importer = h(
     'button',
-    { type: 'button', class: 'btn', 'aria-label': 'Importar JSON Yosys', title: 'Importar una netlist JSON de Yosys, Verilog (.v) o pines (.pcf). También puedes soltar el fichero en la ventana.', onclick: () => file.click() },
+    { type: 'button', class: 'btn', 'aria-label': 'Importar JSON Yosys', title: 'Importar una netlist JSON de Yosys o Verilog (.v), junto con sus pines (.pcf) o solo los pines. También puedes soltar los ficheros en la ventana.', onclick: () => file.click() },
     icon('upload'),
     h('span', { class: 'wide-only' }, 'Importar JSON Yosys'),
   );

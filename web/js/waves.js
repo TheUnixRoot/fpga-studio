@@ -1,8 +1,8 @@
 // Pestaña «Analizador lógico».
 
-import { vcdUrl } from './api.js';
+import { getVcd } from './api.js';
 import { synthesize } from './design.js';
-import { refresh, step } from './sim.js';
+import { enqueue, refresh, reportFailure, step } from './sim.js';
 import { on, state } from './store.js';
 import { drawRuler, drawWaves } from './waves-draw.js';
 import { changeAt, format, FORMATS } from './waves-format.js';
@@ -39,7 +39,7 @@ export function wavesView() {
   }, { title: 'Muestra también las señales ocultas para elegirlas con su casilla' });
   const markerButton = h('button', { type: 'button', class: 'btn small', title: 'Fija el marcador B en el cursor (también Mayús + clic). Otra vez, lo quita.', onclick: () => setMarker(marker === null ? at() : null) }, 'Marcador B');
   const readout = h('span', { class: 'mono wv-readout' });
-  const vcd = h('a', { class: 'btn small', download: '', title: 'Volcado para GTKWave con los últimos ciclos capturados' }, icon('download'), 'Descargar .vcd');
+  const vcd = h('button', { type: 'button', class: 'btn small', onclick: downloadVcd, title: 'Volcado para GTKWave con los últimos ciclos capturados' }, icon('download'), 'Descargar .vcd');
   const tools = h(
     'div',
     { class: 'toolbar' },
@@ -81,7 +81,7 @@ export function wavesView() {
     const r = state.report;
     if (r && r !== design) {
       const previous = design?.name === r.name ? new Map(signals.map((s) => [s.name, s])) : new Map();
-      const clocks = clockPorts(r);
+      const clocks = new Set(r.clocks);
       signals = r.signals.map((s, index) => ({
         index, name: s.name, width: s.width, clock: clocks.has(s.name),
         shown: previous.get(s.name)?.shown ?? index < DEFAULT_SHOWN,
@@ -93,7 +93,6 @@ export function wavesView() {
       view.px = START_PX;
       design = r;
       count = 0;
-      vcd.href = vcdUrl();
       showRows();
     }
     showEmpty();
@@ -257,6 +256,17 @@ export function wavesView() {
   });
 
   // ---------------------------------------------------------------- Datos
+  /** Con `fetch` y no con un enlace: si la sesión ha caducado hay que explicarlo, no descargar el error. */
+  async function downloadVcd() {
+    try {
+      const { name, text } = await enqueue(getVcd);
+      const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/x-vcd' })), download: name });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (e) {
+      reportFailure(e, downloadVcd);
+    }
+  }
   function receive() {
     const { waves: data } = state.sim ?? {};
     if (!data || panel.hidden) return;
@@ -291,15 +301,6 @@ export function wavesView() {
       paint();
     },
   };
-}
-
-/** Puertos que mueve el reloj de la placa: los del pin CLK o, si no hay, los relojes sin mando asignado. */
-function clockPorts(r) {
-  const onPin = r.pins.filter((p) => p.pin === 'CLK').map((p) => p.port);
-  if (onPin.length) return new Set(onPin);
-  const bound = new Set(r.pins.map((p) => p.port));
-  const inputs = new Set(r.floorplan.ios.filter((io) => io.dir === 'input' && !bound.has(io.port)).map((io) => io.port));
-  return new Set(r.floorplan.dffs.map((d) => d.clk).filter((net) => inputs.has(net)));
 }
 
 const MIN_SHARED = 6;

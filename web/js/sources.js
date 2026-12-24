@@ -111,14 +111,14 @@ const relevant = (file) => active.filter((d) => fileOf(d) === file && !(state.ne
 
 function showMarks() {
   active = state.failure || !isDirty() ? diagnostics() : [];
-  for (const file of ['verilog', 'pcf']) editors[file].setMarks(relevant(file));
+  for (const file of ['verilog', 'pcf']) editors[file].setMarks(state.outdated ? [] : relevant(file));
   showProblems();
 }
 
 function showProblems() {
   for (const file of ['verilog', 'pcf']) {
     const list = relevant(file).filter((d) => d.severity !== 'info');
-    problems[file].replaceChildren(...list.map((d) => diagnosticItem(d, goToDiagnostic)));
+    problems[file].replaceChildren(...list.map((d) => diagnosticItem(d, hasPlace(d) ? goToDiagnostic : null)));
     tabs.badge(file, list.length, list.some((d) => d.severity === 'error') ? 'error' : 'warning');
   }
 }
@@ -147,7 +147,7 @@ function showAutoPins() {
 }
 
 /** Si `goToDiagnostic` puede llevar a algún sitio. */
-export const hasPlace = (d) => Boolean(d.line) && fileOf(d) !== null && !(state.netlist && fileOf(d) === 'verilog');
+export const hasPlace = (d) => !state.outdated && Boolean(d.line) && fileOf(d) !== null && !(state.netlist && fileOf(d) === 'verilog');
 
 /** Abre el fichero del diagnóstico en su línea. */
 export function goToDiagnostic(d) {

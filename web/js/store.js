@@ -1,9 +1,12 @@
 // Estado de la aplicación, avisos de cambio y persistencia local.
 
+import { readJson, write } from './storage.js';
+
 const KEY = 'fpga-studio.v1';
 const NETLIST_KEY = 'fpga-studio.netlist';
-const SYNTH_KEY = 'fpga-studio.synth';
-/** Los navegadores limitan localStorage a unos 5 MB en total. */
+/** Cada pestaña recupera lo suyo; `localStorage`, lo último guardado por cualquiera, es para las pestañas nuevas. */
+const AREAS = ['sessionStorage', 'localStorage'];
+/** Los navegadores limitan cada almacén a unos 5 MB en total. */
 const MAX_STORED_NETLIST = 2_000_000;
 
 export const state = {
@@ -24,6 +27,8 @@ export const state = {
   netlist: null,
   /** Programas en edición por modo: `{ mips: { source, preset }, … }`. */
   asm: {},
+  /** Último programa cargado en una BRAM: `{ memory, width, depth, mode, source }`; se repone al sintetizar. */
+  program: null,
   // Interfaz
   leftTab: 'verilog',
   centreTab: 'chip',
@@ -31,13 +36,15 @@ export const state = {
   hz: 5,
   // Resultados
   report: null,
-  /** Huella del fuente que generó `report`. */
-  reportKey: null,
   /** Último fallo de síntesis: `{ message, diagnostics, utilization, deviceId }`. */
   failure: null,
+  /** El texto ha cambiado durante la síntesis: las líneas de los diagnósticos son las del texto anterior. */
+  outdated: false,
   busy: false,
   /** Última respuesta de `/api/sim/*`. */
   sim: null,
+  /** Palabras del listado de `program`, con su línea de código; `null` si se cargó antes de abrir la página. */
+  programWords: null,
   /** Mandos de la placa tal como los ve el usuario (se adelantan a la respuesta del servidor). */
   inputs: { switches: 0, buttons: 0, reset: false },
   auto: false,
@@ -47,7 +54,7 @@ export const state = {
 
 const listeners = new Map();
 
-/** Temas: catalog, source, design, busy, sim, inputs, clock, tab. */
+/** Temas: catalog, source, replaced, design, program, busy, sim, inputs, clock, tab, layout. */
 export function on(topics, fn) {
   for (const t of topics.split(' ')) {
     if (!listeners.has(t)) listeners.set(t, []);
@@ -59,21 +66,37 @@ export function emit(topic) {
   for (const fn of listeners.get(topic) ?? []) fn();
 }
 
-const PERSISTED = ['code', 'pcf', 'pcfTouched', 'baseline', 'exampleId', 'deviceId', 'asm', 'leftTab', 'centreTab', 'layout', 'hz'];
+const isText = (v) => typeof v === 'string';
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isWidth = (v) => v === null || Number.isFinite(v);
+const onlyValid = (o, valid) => (isObject(o) ? Object.fromEntries(Object.entries(o).filter(([k, v]) => valid(v, k))) : {});
 
-/** Devuelve `false` si no había nada guardado (primera visita). */
+/** Lo que se guarda y cómo se comprueba al leerlo: puede ser de otra versión o estar manipulado. */
+const PERSISTED = {
+  code: isText, pcf: isText, baseline: isText, pcfTouched: (v) => typeof v === 'boolean',
+  exampleId: isText, deviceId: isText, leftTab: isText, centreTab: isText,
+  hz: (v) => Number.isFinite(v) && v >= 1,
+  asm: isObject, layout: isObject,
+  program: (v) => isObject(v) && [v.memory, v.mode, v.source].every(isText),
+};
+
+/** Devuelve `false` si no había nada guardado (primera visita) o no servía. */
 export function restore() {
-  let saved = null;
-  try {
-    saved = JSON.parse(localStorage.getItem(KEY));
-    state.netlist = JSON.parse(localStorage.getItem(NETLIST_KEY));
-    state.reportKey = sessionStorage.getItem(SYNTH_KEY);
-  } catch {
-    // Datos dañados o almacenamiento bloqueado: se empieza de cero.
+  for (const area of AREAS) {
+    const saved = readJson(area, KEY);
+    if (!isObject(saved) || ![saved.code, saved.pcf, saved.baseline].every(isText)) continue;
+    const { layout } = state;
+    Object.assign(state, onlyValid(saved, (v, k) => PERSISTED[k]?.(v)));
+    state.asm = onlyValid(state.asm, (v) => isObject(v) && isText(v.source));
+    state.layout = { ...layout, ...onlyValid(state.layout, (v, k) => (k.endsWith('Open') ? typeof v === 'boolean' : isWidth(v))) };
+    const n = readJson(area, NETLIST_KEY);
+    state.netlist = isObject(n) && [n.name, n.hash, n.pcf, n.text ?? ''].every(isText) ? n : null;
+    // Una pestaña nueva se queda con su propia copia.
+    save();
+    saveNetlist();
+    return state.baseline !== '';
   }
-  if (!saved || typeof saved !== 'object') return false;
-  for (const k of PERSISTED) if (saved[k] !== undefined && saved[k] !== null) state[k] = saved[k];
-  return state.baseline !== '';
+  return false;
 }
 
 let timer = 0;
@@ -86,18 +109,11 @@ export function save() {
 function flush() {
   clearTimeout(timer);
   timer = 0;
-  write(localStorage, KEY, JSON.stringify(Object.fromEntries(PERSISTED.map((k) => [k, state[k]]))));
+  const text = JSON.stringify(Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]])));
+  // Si no cabe, mejor nada que una versión antigua que taparía la de `localStorage`.
+  for (const area of AREAS) if (!write(area, KEY, text) && area === 'sessionStorage') write(area, KEY, null);
 }
 addEventListener('pagehide', () => timer && flush());
-
-function write(storage, key, value) {
-  try {
-    if (value === null) storage.removeItem(key);
-    else storage.setItem(key, value);
-  } catch {
-    // Sin espacio o sin permiso: la aplicación sigue funcionando sin persistencia.
-  }
-}
 
 export function setNetlist(netlist) {
   state.netlist = netlist;
@@ -106,14 +122,9 @@ export function setNetlist(netlist) {
 
 export function saveNetlist() {
   const n = state.netlist;
-  const stored = n && n.text?.length > MAX_STORED_NETLIST ? { ...n, text: null } : n;
-  write(localStorage, NETLIST_KEY, stored && JSON.stringify(stored));
-}
-
-export function setReport(report, key) {
-  state.report = report;
-  state.reportKey = key;
-  if (key !== null) write(sessionStorage, SYNTH_KEY, key);
+  const bare = n && JSON.stringify({ ...n, text: null });
+  const full = n && (n.text?.length > MAX_STORED_NETLIST ? bare : JSON.stringify(n));
+  for (const area of AREAS) if (!write(area, NETLIST_KEY, full)) write(area, NETLIST_KEY, bare);
 }
 
 /** Lo que se sintetizaría ahora mismo. */
@@ -144,7 +155,8 @@ export function sourceKey(s = currentSource()) {
   return fingerprint([s.kind, s.device_id, s.pcf, state.netlist ? state.netlist.hash : s.source]);
 }
 
-export const isDirty = () => state.report !== null && sourceKey() !== state.reportKey;
+/** `report.tag` es la huella del fuente que generó el informe: se envía con él y el servidor la devuelve. */
+export const isDirty = () => state.report !== null && sourceKey() !== state.report.tag;
 export const joined = (code, pcf) => `${code}\u0000${pcf}`;
 export const isEdited = () => state.code.trim() !== '' && joined(state.code, state.pcf) !== state.baseline;
 export const deviceById = (id) => state.devices.find((d) => d.id === id);

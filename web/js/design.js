@@ -2,7 +2,7 @@
 
 import * as api from './api.js';
 import {
-  currentExample, currentSource, deviceById, emit, fingerprint, isEdited, joined, save, saveNetlist, setNetlist, setReport, sourceKey, state,
+  currentExample, currentSource, deviceById, emit, fingerprint, isDirty, isEdited, joined, save, saveNetlist, setNetlist, sourceKey, state,
 } from './store.js';
 import { enqueue, refresh, reportFailure, setAuto, setInputs } from './sim.js';
 import { announce, confirmDialog, dismissNotice, notice } from './ui.js';
@@ -23,8 +23,18 @@ const hasExamplePins = (source) => {
  * eran los de ese ejemplo, los quita y repite: el servidor los asigna por el nombre de los puertos.
  */
 async function compile(source) {
+  // El servidor devuelve la huella en `report.tag`: así se sabe qué texto corresponde a cada informe.
+  const request = async (s) => {
+    const tag = sourceKey(s);
+    try {
+      return await api.post('/synthesize', { ...s, tag });
+    } catch (e) {
+      e.tag = tag;
+      throw e;
+    }
+  };
   try {
-    return { report: await api.post('/synthesize', source), source };
+    return { report: await request(source), source };
   } catch (e) {
     if (!(e instanceof api.ApiError) || !e.diagnostics.some((d) => PORT_MISMATCH.has(d.code)) || !hasExamplePins(source)) throw e;
     state.pcf = '';
@@ -35,7 +45,7 @@ async function compile(source) {
       action: 'Ver los pines', onAction: showPins,
     });
     const unpinned = { ...source, pcf: '' };
-    return { report: await api.post('/synthesize', unpinned), source: unpinned };
+    return { report: await request(unpinned), source: unpinned };
   }
 }
 
@@ -63,40 +73,82 @@ function offerAutoPins(report, source) {
   });
 }
 
-export async function synthesize() {
+/** Repone tras sintetizar el programa que el usuario cargó, si su memoria sigue ahí con el mismo tamaño. */
+async function restoreProgram(report) {
+  const { program: p } = state;
+  state.programWords = null;
+  if (!p) return;
+  const m = report.memories.find((x) => x.name === p.memory);
+  if (m?.width !== p.width || m.depth !== p.depth) {
+    state.program = null;
+    return;
+  }
+  try {
+    state.programWords = (await api.post('/bram/load', { memory: p.memory, mode: p.mode, source: p.source })).words;
+    p.design = report.design;
+    save();
+  } catch (e) {
+    if (!(e instanceof api.ApiError) || e.status === 409) throw e;
+    state.program = null;
+    notice('program', { kind: 'warning', text: `No se ha podido volver a cargar tu programa en «${p.memory}»: ${e.message}` });
+    return;
+  }
+  // Una vez por programa; la pestaña «Programa BRAM» lo dice siempre.
+  if (p.announced) return;
+  p.announced = true;
+  notice('program', {
+    text: `Tu programa se ha vuelto a cargar en «${p.memory}» después de sintetizar.`,
+    action: 'Usar el contenido del diseño', onAction: dropProgram,
+  });
+}
+
+/** Deja en la memoria lo que dice el diseño en lugar del programa cargado: solo se consigue sintetizando. */
+export function dropProgram() {
+  if (state.busy) return;
+  state.program = null;
+  save();
+  return synthesize();
+}
+
+export const synthesize = () => run(0);
+
+/** `turnOff`: interruptores que se apagan si la síntesis funciona, porque el diseño es otro. */
+async function run(turnOff) {
   if (state.busy) return;
   const source = currentSource();
   if (source.source === null) {
     notice('sim', { kind: 'warning', text: `Vuelve a importar «${state.netlist.name}»: es demasiado grande para conservarla en el navegador.` });
     return;
   }
-  const keep = state.report && state.inputs.switches;
+  const focused = document.activeElement;
   setAuto(false);
   state.busy = true;
   emit('busy');
   try {
     await enqueue(async () => {
       dismissNotice('pins');
+      dismissNotice('program');
       const { report, source: used } = await compile(source);
       dismissNotice('sim');
       state.failure = null;
-      state.inputs = { switches: 0, buttons: 0, reset: false };
-      setReport(report, sourceKey(used));
-      offerAutoPins(report, used);
+      state.report = report;
+      state.outdated = isDirty();
       state.sim = null;
+      offerAutoPins(report, used);
       emit('design');
-      emit('inputs');
+      await restoreProgram(report);
+      emit('program');
     });
     announce(`Diseño ${state.report.name} sintetizado en ${state.report.device.name}`);
-    // Los interruptores de la placa siguen donde estaban.
-    await (keep ? setInputs({ switches: keep }) : refresh());
+    // La placa nueva recibe los mandos tal como están ahora: se han podido mover durante la síntesis.
+    await setInputs({ switches: state.inputs.switches & ~turnOff });
   } catch (e) {
-    if (e instanceof api.ApiError) {
-      dismissNotice('net');
+    if (e instanceof api.ApiError && e.status !== 409) {
       state.failure = {
         message: e.message, diagnostics: e.diagnostics, deviceId: source.device_id,
         utilization: e.utilization?.some((r) => r.overflow) ? e.utilization : null,
       };
+      state.outdated = sourceKey() !== e.tag;
       announce(`La síntesis ha fallado: ${e.message}`);
       emit('design');
     } else {
@@ -105,17 +157,26 @@ export async function synthesize() {
   } finally {
     state.busy = false;
     emit('busy');
+    // Los botones desactivados durante la síntesis pierden el foco del teclado.
+    if (document.activeElement === document.body) focused?.focus({ preventScroll: true });
   }
 }
 
-/** Recupera tras recargar la página lo último que se sintetizó; si no hay nada, sintetiza. */
+/** Recupera lo último que sintetizó esta sesión, tras recargar la página; si no hay nada, sintetiza. */
 export async function resume() {
-  if (api.session.fresh) return synthesize();
   try {
-    const report = await api.get('/report', {});
-    setReport(report, state.reportKey);
-    emit('design');
+    await enqueue(async () => {
+      state.report = await api.get('/report', {});
+      state.outdated = isDirty();
+      state.sim = null;
+      emit('design');
+      // El informe puede ser de una síntesis que terminó cuando la página ya no estaba para reponerlo.
+      if (state.program && state.program.design !== state.report.design) await restoreProgram(state.report);
+      emit('program');
+    });
     await refresh();
+    // Nadie sigue apretando los botones que se quedaron pulsados al recargar.
+    if (state.inputs.buttons || state.inputs.reset) await setInputs({ buttons: 0, reset: false });
   } catch (e) {
     if (e.status === 409) await synthesize();
     else reportFailure(e, resume);
@@ -142,7 +203,7 @@ function replaceCode(code, pcf, exampleId) {
   state.baseline = joined(code, pcf);
   state.exampleId = exampleId;
   state.failure = null;
-  state.inputs = { ...state.inputs, switches: 0 };
+  state.program = null;
   setNetlist(null);
   dismissNotice('pins');
   state.leftTab = 'verilog';
@@ -155,7 +216,7 @@ export async function loadExample(id) {
   if (!e || state.busy || !(await mayDiscard(`Cargar «${e.title}»`))) return;
   state.deviceId = e.recommended_device;
   replaceCode(e.verilog, e.pcf, e.id);
-  await synthesize();
+  await run(state.inputs.switches);
 }
 
 export async function selectDevice(id) {
@@ -191,41 +252,66 @@ export function editPcf(text) {
 export async function backToVerilog() {
   setNetlist(null);
   state.failure = null;
+  state.program = null;
   state.leftTab = 'verilog';
   changed();
   emit('replaced');
   await synthesize();
 }
 
-export async function importFile(file) {
-  if (state.busy) return;
+const isPins = (file) => /\.pcf$/i.test(file.name);
+const isVerilog = (file) => /\.s?v$/i.test(file.name);
+
+/** Abre un diseño (Verilog o netlist JSON), unos pines o las dos cosas a la vez. */
+export async function importFiles(files) {
+  const names = files.map((f) => `«${f.name}»`).join(', ');
   const fail = (text) => notice('file', { kind: 'error', text });
-  dismissNotice('file');
-  if (file.size > MAX_FILE) return fail(`«${file.name}» ocupa demasiado: el máximo son ${MAX_FILE / 1024 / 1024} MB.`);
-  let text;
-  try {
-    text = await file.text();
-  } catch {
-    return fail(`No se ha podido leer «${file.name}».`);
+  if (state.busy) {
+    notice('file', { kind: 'warning', text: `No se ha abierto ${names} porque hay una síntesis en marcha. Repítelo cuando termine.` });
+    return;
   }
-  if (text.includes('\u0000')) return fail(`«${file.name}» no es un fichero de texto.`);
-  if (text.trimStart().startsWith('{')) {
-    setNetlist({ name: file.name, text, hash: fingerprint([text]), pcf: '' });
-    state.failure = null;
-    state.leftTab = 'json';
-    changed();
-    emit('replaced');
-  } else if (/\.s?v$/i.test(file.name)) {
-    if (!(await mayDiscard(`Abrir «${file.name}»`))) return;
-    replaceCode(text, '', null);
-  } else if (/\.pcf$/i.test(file.name)) {
-    editPcf(text);
+  dismissNotice('file');
+  const designs = files.filter((f) => !isPins(f));
+  const pins = files.filter(isPins);
+  if (designs.length > 1 || pins.length > 1) {
+    fail(`Solo se puede abrir un diseño cada vez, con su .pcf si lo tiene, y han llegado ${files.length} ficheros: ${names}. Si el diseño tiene varios módulos, júntalos en un único .v.`);
+    return;
+  }
+  const texts = new Map();
+  for (const file of files) {
+    if (file.size > MAX_FILE) return fail(`«${file.name}» ocupa demasiado: el máximo son ${MAX_FILE / 1024 / 1024} MB.`);
+    try {
+      texts.set(file, await file.text());
+    } catch {
+      return fail(`No se ha podido leer «${file.name}».`);
+    }
+    if (texts.get(file).includes('\u0000')) return fail(`«${file.name}» no es un fichero de texto.`);
+  }
+  const [design] = designs;
+  const pcf = pins.length ? texts.get(pins[0]) : '';
+  if (!design) {
+    editPcf(pcf);
     state.leftTab = 'pcf';
     emit('replaced');
     return;
+  }
+  const text = texts.get(design);
+  let turnOff = 0;
+  if (text.trimStart().startsWith('{')) {
+    setNetlist({ name: design.name, text, hash: fingerprint([text]), pcf });
+    state.failure = null;
+    state.program = null;
+    state.leftTab = 'json';
+    changed();
+    emit('replaced');
+  } else if (isVerilog(design)) {
+    if (!(await mayDiscard(`Abrir «${design.name}»`))) return;
+    replaceCode(text, pcf, null);
+    turnOff = state.inputs.switches;
   } else {
-    return fail(`No sé abrir «${file.name}»: se admiten netlists JSON de Yosys, Verilog (.v) y pines (.pcf).`);
+    fail(`No sé abrir «${design.name}»: se admiten netlists JSON de Yosys, Verilog (.v) y pines (.pcf).`);
+    return;
   }
   state.deviceId ??= deviceById('edu1k').id;
-  await synthesize();
+  await run(turnOff);
 }

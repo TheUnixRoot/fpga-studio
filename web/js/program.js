@@ -3,12 +3,12 @@
 import * as api from './api.js';
 import { diagnosticItem } from './diagnostics.js';
 import { goToDiagnostic } from './sources.js';
-import { loadExample, synthesize } from './design.js';
+import { dropProgram, loadExample, synthesize } from './design.js';
 import { CodeEditor } from './editor.js';
 import { wordAddress, MemoryGrid } from './memory-grid.js';
 import { enqueue, refresh, reportFailure, setAuto, setSim } from './sim.js';
 import { emit, on, save, state } from './store.js';
-import { confirmDialog, emptyState, h, icon, integer } from './ui.js';
+import { confirmDialog, dismissNotice, emptyState, h, icon, integer } from './ui.js';
 
 const MODES = { mips: 'Mini-MIPS32', arm: 'Mini-ARM32', hex: 'Hex crudo' };
 const MAX_ROWS = 1024;
@@ -164,6 +164,11 @@ export function programView() {
       await enqueue(async () => {
         const r = await api.post('/bram/load', { memory, mode, source, bram: state.watched });
         grid.forget();
+        const { width, depth } = shape(memory);
+        state.program = { memory, width, depth, mode, source, design: design.design };
+        state.programWords = r.words;
+        dismissNotice('program');
+        save();
         listing = { memory, words: r.words, source };
         showListing();
         setSim(r.state);
@@ -189,7 +194,10 @@ export function programView() {
     try {
       const { memory: m } = await enqueue(() => api.get('/sim/state', { bram: memory }));
       if (memory !== target || !m) return;
-      listing = { memory, words: m.words.map((hex, i) => ({ hex, asm: m.asm?.[i] ?? null })), source: null };
+      // Si es el programa que se cargó, cada palabra conserva su línea del código.
+      const loaded = state.program?.memory === memory ? state.programWords : null;
+      const line = (hex, i) => (loaded?.[i]?.hex === hex ? loaded[i].line : null);
+      listing = { memory, words: m.words.map((hex, i) => ({ hex, asm: m.asm?.[i] ?? null, line: line(hex, i) })), source: loaded && state.program.source };
       showListing();
       if (mode === 'hex' && !hexEdited()) fillHex(m);
     } catch (e) {
@@ -228,7 +236,7 @@ export function programView() {
         else if (bottom > listScroll.scrollTop + listScroll.clientHeight) listScroll.scrollTop = bottom - listScroll.clientHeight / 2;
       }
     }
-    editor.setExecLine((listing?.source === editor.value && listing?.words[index]?.line) || 0);
+    editor.setExecLine((listing?.source === editor.value && state.program?.mode === mode && listing?.words[index]?.line) || 0);
   }
 
   // ---------------------------------------------------------------- Diseño y simulación
@@ -302,7 +310,16 @@ export function programView() {
     if (m) grid.show(m, state.sim.cycle);
   }
 
+  /** Tras sintetizar: el programa cargado antes sigue en su memoria. */
+  function showRestored() {
+    if (!state.programWords || shape(state.program.memory) === undefined) return;
+    problems.replaceChildren(h('li', { class: 'loaded' }, icon('check'),
+      h('span', {}, `Tu programa se ha vuelto a cargar en ${state.program.memory} después de sintetizar. `,
+        h('button', { type: 'button', class: 'link', onclick: dropProgram }, 'Usar el contenido del diseño'))));
+  }
+
   on('design', loadDesign);
+  on('program', showRestored);
   on('sim', receive);
   showEmpty(true);
 

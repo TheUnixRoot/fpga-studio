@@ -2,18 +2,20 @@
 
 import * as api from './api.js';
 import { emit, save, state } from './store.js';
-import { dismissNotice, notice } from './ui.js';
+import { notice } from './ui.js';
 
 let tail = Promise.resolve();
 let queued = 0;
 let queuedInputs = 0;
 let resynthesize = () => {};
+let reloadReport = () => {};
 let viewOptions = () => ({});
 
 /** `options()` devuelve lo que necesita la vista activa: `samples`, `signals`, `bram`. */
-export function configure({ options, onLostDesign }) {
+export function configure({ options, onLostDesign, onOtherDesign }) {
   viewOptions = options;
   resynthesize = onLostDesign;
+  reloadReport = onOtherDesign;
 }
 
 /** Ejecuta `job` cuando terminen todas las peticiones anteriores. */
@@ -46,8 +48,15 @@ export function reportFailure(error, retry) {
   }
 }
 
+/**
+ * Muestra el estado que ha devuelto el servidor. Si es de un diseño distinto al del informe (una síntesis
+ * abandonada al recargar la página que ha terminado después), primero hay que pedir el informe nuevo.
+ */
 export function setSim(sim) {
-  dismissNotice('net');
+  if (sim.design !== state.report.design) {
+    reloadReport();
+    return;
+  }
   state.sim = sim;
   if (queuedInputs === 0) {
     const { switches, buttons, reset } = sim.board;
@@ -74,15 +83,31 @@ function send(path, body) {
   });
 }
 
-export const step = (cycles) => send('/sim/step', { cycles });
+/** Pasos en cola o en curso. */
+let stepping = 0;
+/** Botones que han cambiado después del último paso: ningún flanco ha visto todavía cómo están. */
+let unseen = 0;
+
+export async function step(cycles) {
+  unseen = 0;
+  stepping++;
+  await send('/sim/step', { cycles });
+  stepping--;
+}
 
 export function reset() {
   return send('/sim/reset', {});
 }
 
+const pressed = ({ buttons, reset }) => buttons | (reset ? 32 : 0);
+
 /** Cambio de mandos: se ve al instante y cada transición llega al servidor en orden. */
 export async function setInputs(change) {
+  const old = pressed(state.inputs);
   state.inputs = { ...state.inputs, ...change };
+  const now = pressed(state.inputs);
+  if (state.auto) catchUp((unseen & (old ^ now)) !== 0);
+  unseen |= old ^ now;
   emit('inputs');
   const { switches, buttons, reset } = state.inputs;
   queuedInputs++;
@@ -114,14 +139,17 @@ export function refresh() {
 
 const TICK_MS = 50;
 let timer = 0;
+/** Cambia al arrancar o parar: un `tick` que vuelve de una petición de otro arranque no debe continuar. */
+let run = 0;
 let last = 0;
+/** Ciclos pendientes de pedir; negativo si se ha adelantado alguno. */
 let owed = 0;
 
 export function setAuto(on) {
   if (on === state.auto || (on && !state.report)) return;
   state.auto = on;
-  clearTimeout(timer);
   if (on) startTicking();
+  else stopTicking();
   emit('clock');
   // Al parar, las vistas recuperan la ventana completa que no se pide en cada tic.
   if (!on && state.sim) refresh();
@@ -129,12 +157,18 @@ export function setAuto(on) {
 
 export function setHz(hz) {
   state.hz = hz;
-  owed = 0;
+  if (state.auto) startTicking();
   save();
   emit('clock');
 }
 
+function stopTicking() {
+  run++;
+  clearTimeout(timer);
+}
+
 function startTicking() {
+  stopTicking();
   last = performance.now();
   owed = 0;
   schedule();
@@ -144,21 +178,40 @@ function schedule() {
   timer = setTimeout(tick, Math.max(TICK_MS, Math.min(1000 / state.hz, 1000)));
 }
 
-async function tick() {
+/** Ciclos enteros que han vencido desde la última vez; quien llama debe ejecutarlos. */
+function takeDue() {
   const now = performance.now();
   // Si el servidor no da abasto se pierden ciclos, no se acumulan.
   owed = Math.min(owed + ((now - last) * state.hz) / 1000, Math.max(1, state.hz / 2));
   last = now;
-  const cycles = Math.floor(owed + 1e-3);
-  if (cycles > 0 && queued === 0) {
-    owed = Math.max(0, owed - cycles);
-    await step(cycles);
+  const cycles = Math.max(0, Math.floor(owed + 1e-3));
+  owed -= cycles;
+  return cycles;
+}
+
+/**
+ * Antes de mover un mando se ejecutan los ciclos que ya tocaban con los mandos como estaban. Con `missed`,
+ * cambia otra vez un botón que ningún flanco ha visto como estaba: se adelanta un ciclo para que ni una
+ * pulsación más corta que el periodo ni la pausa entre dos se pierdan.
+ */
+function catchUp(missed) {
+  const cycles = stepping > 0 ? 0 : takeDue();
+  if (cycles > 0) step(cycles);
+  else if (missed) {
+    owed = Math.max(owed - 1, -1);
+    step(1);
   }
-  if (state.auto && !document.hidden) schedule();
+}
+
+async function tick() {
+  const mine = run;
+  const cycles = queued === 0 ? takeDue() : 0;
+  if (cycles > 0) await step(cycles);
+  if (mine === run && !document.hidden) schedule();
 }
 
 document.addEventListener('visibilitychange', () => {
   if (!state.auto) return;
-  clearTimeout(timer);
-  if (!document.hidden) startTicking();
+  if (document.hidden) stopTicking();
+  else startTicking();
 });

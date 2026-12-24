@@ -5,7 +5,7 @@ import { boardView } from './board.js';
 import { chipView } from './chip.js';
 import { collapseButton, mountColumns } from './columns.js';
 import { fileOf } from './diagnostics.js';
-import { importFile, loadExample, resume, synthesize } from './design.js';
+import { importFiles, loadExample, resume, synthesize } from './design.js';
 import { programView } from './program.js';
 import { mountReport, RESOURCES } from './report.js';
 import { configure, refresh, reportFailure } from './sim.js';
@@ -48,6 +48,7 @@ function staleStrip() {
     const shown = r && `«${r.name}» en ${r.device.name}`;
     const text = h('div', { class: 'text' });
     strip.replaceChildren(icon(failure ? 'error' : 'warning'), text);
+    const typing = state.outdated ? h('p', { class: 'muted' }, 'Has seguido editando durante la síntesis: el error es del texto anterior.') : '';
     if (!failure) {
       text.append(`Cambios sin sintetizar. Se muestra el último diseño sintetizado, ${shown}.`);
       return;
@@ -59,6 +60,7 @@ function staleStrip() {
       : [h('b', {}, 'La síntesis ha fallado: '), `${errors[0]?.message ?? failure.message}${others}`];
     text.append(
       h('p', { class: 'reason' }, reason),
+      typing,
       shown ? h('p', { class: 'muted' }, `Se muestra el diseño anterior, ${shown}.`) : '',
     );
     if (errors[0] && hasPlace(errors[0])) {
@@ -71,7 +73,7 @@ function staleStrip() {
 }
 
 function mountDropzone() {
-  const zone = h('div', { class: 'dropzone', hidden: true }, 'Suelta aquí un JSON de Yosys, un Verilog (.v) o un .pcf');
+  const zone = h('div', { class: 'dropzone', hidden: true }, 'Suelta aquí un JSON de Yosys o un Verilog (.v), con su .pcf si lo tiene');
   document.body.append(zone);
   let depth = 0;
   const hasFiles = (e) => e.dataTransfer?.types.includes('Files');
@@ -89,8 +91,8 @@ function mountDropzone() {
     e.preventDefault();
     depth = 0;
     zone.hidden = true;
-    const [file] = e.dataTransfer.files;
-    if (file) importFile(file);
+    const files = [...e.dataTransfer.files];
+    if (files.length) importFiles(files);
   });
 }
 
@@ -104,12 +106,13 @@ async function start(returning) {
   }
   if (!state.devices.some((d) => d.id === state.deviceId)) state.deviceId = state.devices[0].id;
   emit('catalog');
-  if (returning) await resume();
+  await api.sessionReady;
+  if (returning) await (api.session.fresh ? synthesize() : resume());
   else await loadExample(FIRST_EXAMPLE);
 }
 
 const returning = restore();
-configure({ options: () => views[state.centreTab]?.options() ?? {}, onLostDesign: synthesize });
+configure({ options: () => views[state.centreTab]?.options() ?? {}, onLostDesign: synthesize, onOtherDesign: resume });
 mountTopbar(document.getElementById('topbar'));
 mountSources(document.getElementById('left'), collapseButton('left', 'el editor'));
 mountCentre(document.getElementById('centre'));
