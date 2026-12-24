@@ -4,7 +4,7 @@ import { ChipPainter, CONGESTION, DETAIL, OCCUPANCY } from './chip-draw.js';
 import { ChipModel, portName } from './chip-model.js';
 import { inspect } from './chip-inspector.js';
 import { fittingDevice, selectDevice, synthesize } from './design.js';
-import { delayBar } from './report.js';
+import { delayBar, RESOURCES } from './report.js';
 import { deviceById, on, state } from './store.js';
 import {
   decimal, emptyState, faces, fitCanvas, frame, h, hideTooltip, icon, integer, percent, reducedMotion, showTooltip, Tabs, toggle, wheelZooms,
@@ -329,7 +329,7 @@ export function chipView() {
       h(
         'tr',
         { class: r.overflow ? 'over' : '' },
-        h('th', { scope: 'row' }, r.kind === 'IO' ? 'E/S' : r.kind),
+        h('th', { scope: 'row' }, RESOURCES[r.kind]),
         h('td', {}, integer(r.used)),
         h('td', {}, integer(r.available)),
         h('td', {}, percent(r.percent)),

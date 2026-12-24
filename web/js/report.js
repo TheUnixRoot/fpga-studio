@@ -6,7 +6,7 @@ import { goToDiagnostic, hasPlace } from './sources.js';
 import { deviceById, diagnostics, on, state } from './store.js';
 import { decimal, h, icon, integer, percent, toggle } from './ui.js';
 
-const NAMES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S' };
+export const RESOURCES = { LUT4: 'LUT4', DFF: 'DFF', BRAM: 'BRAM', IO: 'E/S' };
 const FILTERS = { error: 'Errores', warning: 'Avisos', info: 'Info' };
 const shown = { error: true, warning: true, info: true };
 
@@ -50,7 +50,7 @@ function utilization(resources, deviceName) {
         h(
           'div',
           {},
-          `No cabe: ${over.map((r) => `${NAMES[r.kind]} ${integer(r.used)}/${integer(r.available)}`).join(', ')}. `,
+          `No cabe: ${over.map((r) => `${RESOURCES[r.kind]} ${integer(r.used)}/${integer(r.available)}`).join(', ')}. `,
           fits && h('button', { type: 'button', class: 'link', onclick: () => selectDevice(fits.id) }, `Usar ${fits.name}`),
         ),
       ),
@@ -61,7 +61,7 @@ function utilization(resources, deviceName) {
         h(
           'div',
           { class: `use${r.overflow ? ' over' : ''}` },
-          h('span', { class: 'key' }, NAMES[r.kind]),
+          h('span', { class: 'key' }, RESOURCES[r.kind]),
           h('div', { class: 'track' }, h('div', { class: 'fill', style: { width: `${Math.min(100, r.percent)}%` } })),
           h('span', { class: 'val mono' }, `${integer(r.used)}/${integer(r.available)}`),
           h('span', { class: 'pct mono' }, percent(r.percent)),

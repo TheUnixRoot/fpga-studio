@@ -61,6 +61,7 @@
 @container board (max-width: 640px) {
   .pcb-top { grid-template-columns: 1fr auto; gap: 14px; }
   .about { grid-area: 2 / 1 / 3 / 3; padding: 12px 0 0; border: 0; border-top: 1px solid #29443f; }
+  .about .asm { height: calc(1lh + 12px); }
   .seg-glass svg { width: 32px; height: 54px; }
 }
 @container board (max-width: 460px) {

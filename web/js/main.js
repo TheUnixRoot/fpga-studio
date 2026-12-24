@@ -7,10 +7,10 @@ import { collapseButton, mountColumns } from './columns.js';
 import { fileOf } from './diagnostics.js';
 import { importFile, loadExample, resume, synthesize } from './design.js';
 import { programView } from './program.js';
-import { mountReport } from './report.js';
+import { mountReport, RESOURCES } from './report.js';
 import { configure, refresh, reportFailure } from './sim.js';
 import { goToDiagnostic, hasPlace, mountSources } from './sources.js';
-import { diagnostics, emit, isDirty, on, restore, save, state } from './store.js';
+import { deviceById, diagnostics, emit, isDirty, on, restore, save, state } from './store.js';
 import { mountTopbar } from './topbar.js';
 import { h, icon, notice, Tabs } from './ui.js';
 import { wavesView } from './waves.js';
@@ -54,8 +54,11 @@ function staleStrip() {
     }
     const errors = diagnostics().filter((d) => d.severity === 'error');
     const others = errors.length > 1 ? ` (y ${errors.length - 1} ${errors.length === 2 ? 'error' : 'errores'} más)` : '';
+    const reason = failure.utilization
+      ? [h('b', {}, `No cabe en ${deviceById(failure.deviceId).name}: `), `faltan ${failure.utilization.filter((u) => u.overflow).map((u) => RESOURCES[u.kind]).join(', ')}.`]
+      : [h('b', {}, 'La síntesis ha fallado: '), `${errors[0]?.message ?? failure.message}${others}`];
     text.append(
-      h('p', { class: 'reason' }, !failure.utilization && h('b', {}, 'La síntesis ha fallado: '), `${errors[0]?.message ?? failure.message}${others}`),
+      h('p', { class: 'reason' }, reason),
       shown ? h('p', { class: 'muted' }, `Se muestra el diseño anterior, ${shown}.`) : '',
     );
     if (errors[0] && hasPlace(errors[0])) {
