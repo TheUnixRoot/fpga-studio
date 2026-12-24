@@ -1089,3 +1089,34 @@ module funcs(input [15:0] x, input [3:0] n, output [4:0] pc, output [15:0] rev, 
   function signed [8:0] avg(input signed [7:0] a, b); avg = (a + b) >>> 1; endfunction
   assign pc = pop(x), rev = rv(x), lz = clz(x), rot = (x << n) | (x >> (16 - n)), med = avg(x[7:0], x[15:8]);
 endmodule
+
+module membloq(input clk, we, input [2:0] a, b, input [7:0] d, output reg [7:0] q, r, output [7:0] y);
+  reg [7:0] m [0:7]; integer i; initial begin q = 0; r = 0; for (i = 0; i < 8; i = i + 1) m[i] = i * 17; end
+  always @(posedge clk) begin q = m[a]; if (we) m[a] = d; r = m[b]; if (we) m[b] = r + q; end
+  assign y = m[a];
+endmodule
+
+module mediana(input clk, input en, input [3:0] x, output [3:0] mx, output reg [3:0] med, output [6:0] sum);
+  reg [3:0] w [0:4]; reg [3:0] t [0:4]; reg [3:0] k; reg [6:0] ac; integer i, j;
+  initial begin for (i = 0; i < 5; i = i + 1) begin w[i] = 0; t[i] = 0; end med = 0; end
+  always @(posedge clk) if (en) begin w[0] <= x; for (i = 1; i < 5; i = i + 1) w[i] <= w[i-1]; end
+  always @(posedge clk) begin
+    for (i = 0; i < 5; i = i + 1) t[i] = w[i];
+    for (i = 0; i < 4; i = i + 1) for (j = 0; j < 4 - i; j = j + 1) if (t[j] > t[j+1]) begin k = t[j]; t[j] = t[j+1]; t[j+1] = k; end
+    med <= t[2];
+  end
+  assign sum = w[0] + w[1] + w[2] + w[3] + w[4], mx = t[4];
+endmodule
+
+module adelanto(input clk, we, wp, input [3:0] a, b, input [9:0] d, output reg [9:0] q, r, output reg [4:0] s, output [9:0] y);
+  reg [9:0] m [0:15]; reg [9:0] h; integer i;
+  initial begin q = 0; r = 0; s = 0; for (i = 0; i < 16; i = i + 1) m[i] = i * 61; end
+  always @(posedge clk) begin
+    h = m[a];
+    if (we) m[a] = d + h; else if (wp) m[a][6:2] = d[4:0];
+    q <= m[a];
+    r <= m[b] ^ h;
+    if (m[b] > m[a]) s <= m[4'd5];
+  end
+  assign y = m[b];
+endmodule

@@ -69,9 +69,19 @@ enum Op {
 
 #[derive(Debug, Clone, Copy)]
 enum Place {
-    Sig { sig: SigId, lsb: u32 },
-    Dyn { sig: SigId },
-    Mem { mem: MemId, lsb: u32 },
+    Sig {
+        sig: SigId,
+        lsb: u32,
+    },
+    Dyn {
+        sig: SigId,
+    },
+    /// `mask`: bits de la palabra que se escriben.
+    Mem {
+        mem: MemId,
+        lsb: u32,
+        mask: u64,
+    },
 }
 
 /// Destino elemental de una asignación: recibe los bits `[from +: width]` del valor.
@@ -155,8 +165,18 @@ struct Compiled {
 
 #[derive(Debug, Clone)]
 enum Write {
-    Sig { sig: SigId, lsb: u32, value: Bits },
-    Mem { mem: MemId, addr: usize, lsb: u32, value: Bits },
+    Sig {
+        sig: SigId,
+        lsb: u32,
+        value: Bits,
+    },
+    /// `bits` ya está en su sitio dentro de la palabra.
+    Mem {
+        mem: MemId,
+        addr: usize,
+        mask: u64,
+        bits: u64,
+    },
 }
 
 /// Estado visible más los registros de escritura del proceso en curso.
@@ -168,6 +188,8 @@ struct Machine {
     /// Escrituras bloqueantes ya aplicadas a `values` (solo si se pide registrarlas).
     blocking: Vec<Write>,
     deferred: Vec<Write>,
+    /// Palabras que tenía la memoria antes de cada escritura bloqueante del proceso en curso.
+    undo: Vec<(MemId, usize, u64)>,
 }
 
 /// Intérprete del [`Design`] con la misma semántica de eventos que [`GateSim`](super::GateSim).
@@ -201,6 +223,7 @@ impl Machine {
     /// Ejecuta un programa. Los saltos solo avanzan, así que siempre termina.
     fn run(&mut self, code: &[Op], log_blocking: bool) {
         self.stack.clear();
+        self.undo.clear();
         let mut pc = 0;
         while let Some(op) = code.get(pc) {
             pc += 1;
@@ -304,10 +327,18 @@ impl Machine {
             let (sig, lsb) = match t.place {
                 Place::Sig { sig, lsb } => (sig, lsb),
                 Place::Dyn { sig } => (sig, index()),
-                Place::Mem { mem, lsb } => {
+                Place::Mem { mem, lsb, mask } => {
                     let addr = index() as usize;
-                    if addr < self.mems[mem].len() {
-                        self.deferred.push(Write::Mem { mem, addr, lsb, value: part() });
+                    if let Some(word) = self.mems[mem].get_mut(addr) {
+                        let bits = part().to_u64().checked_shl(lsb).unwrap_or(0) & mask;
+                        let write = Write::Mem { mem, addr, mask, bits };
+                        if blocking {
+                            self.undo.push((mem, addr, *word));
+                            *word = *word & !mask | bits;
+                            self.blocking.push(write);
+                        } else {
+                            self.deferred.push(write);
+                        }
                     }
                     continue;
                 }
@@ -437,6 +468,9 @@ impl BehavioralSim {
                 for (&sig, v) in s.blocking.iter().zip(before) {
                     self.m.values[sig] = v;
                 }
+                while let Some((mem, addr, old)) = self.m.undo.pop() {
+                    self.m.mems[mem][addr] = old;
+                }
             }
             self.prev_clock = now;
             moving = self.commit(c);
@@ -462,12 +496,10 @@ impl BehavioralSim {
                     sigs.entry(sig).or_insert_with(|| m.values[sig].clone());
                     write_bits(&mut m.values[sig], lsb, &value);
                 }
-                Write::Mem { mem, addr, lsb, value } => {
+                Write::Mem { mem, addr, mask, bits } => {
                     let word = &mut m.mems[mem][addr];
                     words.entry((mem, addr)).or_insert(*word);
-                    let mask =
-                        word_mask(value.width()).checked_shl(lsb).unwrap_or(0) & word_mask(c.memories[mem].width);
-                    *word = *word & !mask | value.to_u64().checked_shl(lsb).unwrap_or(0) & mask;
+                    *word = *word & !mask | bits;
                 }
             }
         }
@@ -716,8 +748,8 @@ impl<'a> Compiler<'a> {
         self.out.code.push(Op::Load { sig, lsb, width });
         Ok(())
     }
-    fn memory(&self, mem: MemId) -> Result<(), String> {
-        self.design.memories.get(mem).map(|_| ()).ok_or_else(|| format!("memoria {mem} inexistente"))
+    fn memory(&self, mem: MemId) -> Result<&'a Memory, String> {
+        self.design.memories.get(mem).ok_or_else(|| format!("memoria {mem} inexistente"))
     }
 
     fn stmt(&mut self, s: &'a Stmt) {
@@ -798,10 +830,11 @@ impl<'a> Compiler<'a> {
                     (Place::Dyn { sig: *sig }, *width)
                 }
                 LValue::Mem { mem, addr, lsb, width } => {
-                    self.memory(*mem)?;
+                    let word = word_mask(self.memory(*mem)?.width);
+                    let mask = word_mask(*width).checked_shl(*lsb).unwrap_or(0) & word;
                     self.out.writes_mem = true;
                     indices.push(Work::Expr(addr));
-                    (Place::Mem { mem: *mem, lsb: *lsb }, *width)
+                    (Place::Mem { mem: *mem, lsb: *lsb, mask }, *width)
                 }
             };
             targets.push(Target { place, from, width });

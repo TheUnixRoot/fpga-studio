@@ -100,6 +100,7 @@ fn codes(o: &SynthOutput) -> Vec<&str> {
 
 // ---- Intérprete de referencia ----
 
+#[derive(Clone)]
 struct RefSim<'a> {
     d: &'a Design,
     sig: Vec<Bits>,
@@ -200,67 +201,68 @@ impl<'a> RefSim<'a> {
             }
         }
     }
-    fn apply(sig: &mut [Bits], w: &Write) {
-        if let Write::Sig(s, lsb, v) = w {
-            let width = sig[*s].width() as u64;
-            for i in (0..v.width()).filter(|&i| lsb.saturating_add(i as u64) < width) {
-                sig[*s].set_bit(*lsb as u32 + i, v.bit(i));
+    fn apply(&mut self, w: &Write) {
+        match w {
+            Write::Sig(s, lsb, v) => {
+                let width = self.sig[*s].width() as u64;
+                for i in (0..v.width()).filter(|&i| lsb.saturating_add(i as u64) < width) {
+                    self.sig[*s].set_bit(*lsb as u32 + i, v.bit(i));
+                }
+            }
+            Write::Mem(m, a, lsb, v) => {
+                let width = self.d.memories[*m].width;
+                if let Some(word) = self.mem[*m].get_mut(*a) {
+                    let mut b = Bits::from_u64(width, *word);
+                    b.write_slice(*lsb, v);
+                    *word = b.to_u64();
+                }
             }
         }
     }
-    /// `local`: visión del proceso. `done`: escrituras bloqueantes. `late`: no bloqueantes.
-    fn exec(&self, s: &Stmt, local: &mut Vec<Bits>, done: &mut Vec<Write>, late: &mut Vec<Write>) {
+    /// Se ejecuta sobre una copia del estado: la visión del proceso. `done`: escrituras bloqueantes, que
+    /// solo esa copia ve. `late`: no bloqueantes.
+    fn exec(&mut self, s: &Stmt, done: &mut Vec<Write>, late: &mut Vec<Write>) {
         match s {
-            Stmt::Block(v) => v.iter().for_each(|s| self.exec(s, local, done, late)),
+            Stmt::Block(v) => v.iter().for_each(|s| self.exec(s, done, late)),
             Stmt::Assign { lhs, rhs, blocking, .. } => {
-                let v = self.eval(local, rhs);
+                let v = self.eval(&self.sig, rhs);
                 if *blocking {
                     let n = done.len();
-                    self.store(local, lhs, &v, done);
-                    done[n..].iter().for_each(|w| Self::apply(local, w));
+                    self.store(&self.sig, lhs, &v, done);
+                    done[n..].iter().for_each(|w| self.apply(w));
                 } else {
-                    self.store(local, lhs, &v, late);
+                    self.store(&self.sig, lhs, &v, late);
                 }
             }
             Stmt::If { cond, then_s, else_s, .. } => {
-                if !self.eval(local, cond).is_zero() {
-                    self.exec(then_s, local, done, late);
+                if !self.eval(&self.sig, cond).is_zero() {
+                    self.exec(then_s, done, late);
                 } else if let Some(e) = else_s {
-                    self.exec(e, local, done, late);
+                    self.exec(e, done, late);
                 }
             }
             Stmt::Case { subject, arms, default, .. } => {
-                let v = self.eval(local, subject);
+                let v = self.eval(&self.sig, subject);
                 let hit = arms.iter().find(|a| {
                     a.patterns.iter().any(|p| {
                         let m = p.mask.clone().unwrap_or(Bits::ones(v.width()));
-                        self.eval(local, &p.value).xor(&v).and(&m).is_zero()
+                        self.eval(&self.sig, &p.value).xor(&v).and(&m).is_zero()
                     })
                 });
                 if let Some(b) = hit.map(|a| &a.body).or(default.as_deref()) {
-                    self.exec(b, local, done, late);
+                    self.exec(b, done, late);
                 }
             }
         }
     }
     fn run(&self, s: &Stmt) -> Vec<Write> {
         let (mut done, mut late) = (Vec::new(), Vec::new());
-        self.exec(s, &mut self.sig.clone(), &mut done, &mut late);
+        self.clone().exec(s, &mut done, &mut late);
         done.extend(late);
         done
     }
     fn commit(&mut self, writes: Vec<Write>) {
-        for w in writes {
-            Self::apply(&mut self.sig, &w);
-            if let Write::Mem(m, a, lsb, v) = w {
-                let width = self.d.memories[m].width;
-                if let Some(word) = self.mem[m].get_mut(a) {
-                    let mut b = Bits::from_u64(width, *word);
-                    b.write_slice(lsb, &v);
-                    *word = b.to_u64();
-                }
-            }
-        }
+        writes.iter().for_each(|w| self.apply(w));
     }
     fn active(&self, e: &Edge) -> bool {
         self.sig[e.sig].bit(e.bit) == e.posedge
@@ -667,11 +669,14 @@ fn random_design(seed: u64) -> Design {
         let mode = move |s: SigId| modes[(s != first) as usize];
         let mut body: Vec<Stmt> = (0..2).map(|_| g.stmt(pair, mode, 3)).collect();
         if let (Some(&(mem, mw, depth)), true) = (g.mems.first(), first == regs[0].0) {
+            // Con `<=`, con `=` o mezclando.
+            let style = g.rng.below(5);
             let write = |g: &mut Gen| {
                 let width = 1 + g.rng.below(mw as u64) as u32;
                 let lsb = g.rng.below((mw - width + 1) as u64) as u32;
                 let addr = g.expr(addr_bits(depth), 1);
-                set(LValue::Mem { mem, addr, lsb, width }, g.expr(width, 2), false)
+                let blocking = style > 2 || style == 2 && g.rng.chance(50);
+                set(LValue::Mem { mem, addr, lsb, width }, g.expr(width, 2), blocking)
             };
             let (x, y) = (write(&mut g), write(&mut g));
             let y = when(g.expr(1, 1), y, None);
@@ -679,6 +684,12 @@ fn random_design(seed: u64) -> Design {
             // Otra escritura en el mismo flanco: la memoria se convierte en registros.
             if g.rng.chance(40) {
                 body.push(write(&mut g));
+            }
+            if style >= 2 {
+                let addr = Box::new(g.expr(addr_bits(depth), 1));
+                let word = Expr { kind: ExprKind::MemRead { mem, addr }, width: mw };
+                let (s, w) = pair[0];
+                body.push(when(g.expr(1, 1), set(at(s, 0, w), word.resize(w, false), mode(s)), None));
             }
         }
         let reset = g.rng.chance(50).then(|| {
@@ -836,6 +847,49 @@ fn combinational_loop_is_explained() {
 }
 
 // ---- Registros y diagnósticos ----
+
+/// Una escritura con `=` seguida de lecturas sigue cabiendo en BRAM: un multiplexor adelanta el dato.
+#[test]
+fn blocking_memory_writes_are_forwarded() {
+    for (depth, seed) in [(2, 1), (5, 2), (6, 3), (16, 4), (200, 5), (1024, 6)] {
+        let mut b = B::new();
+        let bits = addr_bits(depth);
+        let (we, part) = (b.input("we", 1), b.input("part", 1));
+        let (a, r, d) = (b.input("a", bits), b.input("r", bits), b.input("d", 8));
+        let (q, p) = (b.output("q", 8), b.output("p", 8));
+        let m = b.mem("ram", 8, depth);
+        let nibble = Expr::slice(b.e(d), 0, 3);
+        let write = when(
+            b.e(we),
+            set(mem_at(m, b.e(a), 0, 8), b.e(d), true),
+            Some(when(b.e(part), set(mem_at(m, b.e(a), 4, 3), nibble, true), None)),
+        );
+        let same = set(b.all(q), load(m, b.e(a), 8), false);
+        let other = set(b.all(p), load(m, b.e(r), 8), false);
+        b.seq(Stmt::Block(vec![write.clone(), same.clone(), other.clone()]));
+        // Direcciones fuera de la memoria incluidas: ni se escriben ni se adelantan.
+        let out = check(&b.0, 400, seed);
+        assert!(out.stats.brams > 0 && out.diagnostics.is_empty(), "{depth}: {:?}", out.diagnostics);
+    }
+    // Mezclar `=` y `<=` en una memoria pide biestables, y un error si no caben.
+    for depth in [8, 1024] {
+        let mut b = B::new();
+        let (a, d) = (b.input("a", addr_bits(depth)), b.input("d", 8));
+        let q = b.output("q", 8);
+        let m = b.mem("ram", 8, depth);
+        let one = Expr::binary(Add, b.e(d), c(8, 1));
+        b.seq(Stmt::Block(vec![
+            set(mem_at(m, b.e(a), 0, 8), one, false),
+            set(mem_at(m, b.e(a), 0, 8), b.e(d), true),
+            set(b.all(q), load(m, b.e(a), 8), false),
+        ]));
+        if depth == 8 {
+            assert_eq!(codes(&check(&b.0, 200, 7)), ["MEM_AS_REGS"]);
+        } else {
+            assert_eq!(b.error().code, "MEM_MIXED");
+        }
+    }
+}
 
 #[test]
 fn async_reset_rules() {
