@@ -1,1 +1,34 @@
-<!doctype html><title>fpga-studio</title>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>fpga-studio</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/editor.css">
+  <link rel="stylesheet" href="/css/chip.css">
+  <link rel="stylesheet" href="/css/board.css">
+  <link rel="stylesheet" href="/css/waves.css">
+  <link rel="stylesheet" href="/css/program.css">
+  <link rel="stylesheet" href="/css/report.css">
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar" aria-label="Barra de herramientas"></header>
+    <div id="notices" role="status" aria-live="polite"></div>
+    <main id="columns">
+      <section id="left" class="column" aria-label="Editor del diseño"></section>
+      <div id="split-left" class="splitter"></div>
+      <section id="centre" class="column" aria-label="Simulador"></section>
+      <div id="split-right" class="splitter"></div>
+      <aside id="right" class="column" aria-label="Informe de síntesis"></aside>
+    </main>
+  </div>
+  <div id="announcer" class="sr-only" aria-live="polite"></div>
+  <noscript>fpga-studio necesita JavaScript para funcionar.</noscript>
+</body>
+</html>
