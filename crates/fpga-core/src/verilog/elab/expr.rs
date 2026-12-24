@@ -310,27 +310,57 @@ impl<'s> Elab<'_, 's, '_> {
         Ok((self.elab(scope, e, ty)?, ty.signed))
     }
 
-    /// Lado derecho de una asignación a `width` bits, con el aviso de truncamiento. `port`: es la conexión
-    /// de un puerto de entrada.
-    pub(super) fn assigned(&mut self, scope: ScopeId, e: &Expr<'s>, width: u32, loc: Loc, port: bool) -> R<Ir> {
+    /// Lado derecho de una asignación a `width` bits, con el aviso de truncamiento. `port` es la entrada
+    /// del submódulo a la que se conecta, si es el caso.
+    pub(super) fn assigned(
+        &mut self,
+        scope: ScopeId,
+        e: &Expr<'s>,
+        width: u32,
+        loc: Loc,
+        port: Option<SigId>,
+    ) -> R<Ir> {
         let t = self.type_of(scope, e)?;
         // Como Yosys e Icarus: el puerto no da contexto a la expresión, solo extiende su resultado.
-        let context = if port { t.width } else { t.width.max(width) };
+        let context = if port.is_some() { t.width } else { t.width.max(width) };
         let ir = self.elab(scope, e, Ty { width: context, signed: t.signed })?;
         if let Some(b) = fold::as_const(&ir) {
             let b = b.clone();
             self.warn_const_width(&b, width, loc);
         } else if self.mode == Mode::Run {
+            self.warn_logical(scope, e, width, loc)?;
             let have = self.lint_width(scope, e);
             if have > width {
                 let msg = format!("la expresión tiene {have} bits y el destino {width}: se pierden los bits altos");
                 self.diags.warn("WIDTH_MISMATCH", msg, loc);
-            } else if port && have < width && t.width < width {
-                let msg = format!("la entrada tiene {width} bits y se conecta a una expresión de {have}");
+            } else if let Some(sig) = port.filter(|_| have < width && t.width < width) {
+                let name = &self.design.signals[sig].name;
+                let msg =
+                    format!("la entrada '{name}' tiene {width} bits y se conecta a {have}: los bits altos se rellenan");
                 self.diags.warn("WIDTH_MISMATCH", msg, loc);
             }
         }
         Ok(fold::resize(ir, width, t.signed))
+    }
+
+    /// `y = !a` o `y = a && b` entre vectores: casi siempre se quería `~a` o `a & b`.
+    fn warn_logical(&mut self, scope: ScopeId, e: &Expr<'s>, width: u32, loc: Loc) -> R<()> {
+        let (operands, used, bitwise): (&[_], _, _) = match &e.kind {
+            ExprKind::Unary(UnOp::LogNot, a) => (&[a], "!", "~"),
+            ExprKind::Binary(BinOp::LogAnd, a, b) => (&[a, b], "&&", "&"),
+            ExprKind::Binary(BinOp::LogOr, a, b) => (&[a, b], "||", "|"),
+            _ => return Ok(()),
+        };
+        for a in operands {
+            if width == 1 || self.type_of(scope, a)?.width != width {
+                return Ok(());
+            }
+        }
+        let msg = format!(
+            "'{used}' da un solo bit (verdadero o falso) y el destino tiene {width}: para operar bit a bit usa '{bitwise}'"
+        );
+        self.diags.warn("LOGICAL_OP", msg, loc);
+        Ok(())
     }
 
     /// Avisa si una constante pierde información al truncarse (ni con signo ni sin él cabe).
@@ -360,8 +390,21 @@ impl<'s> Elab<'_, 's, '_> {
             },
             ExprKind::Unary(UnOp::Plus | UnOp::Neg | UnOp::Not, a) => self.lint_width(scope, a),
             ExprKind::Binary(op, a, b) => match op {
-                BinOp::Mod => self.lint_width(scope, a).min(self.lint_width(scope, b)),
-                BinOp::Shl | BinOp::Shr | BinOp::Sshr | BinOp::Pow | BinOp::Div => self.lint_width(scope, a),
+                BinOp::Mod => {
+                    let divisor = match self.small_const(scope, b) {
+                        Some(d @ 1..) => fold::bits_for(d - 1),
+                        _ => self.lint_width(scope, b),
+                    };
+                    self.lint_width(scope, a).min(divisor)
+                }
+                BinOp::Div => {
+                    let width = self.lint_width(scope, a);
+                    match self.small_const(scope, b) {
+                        Some(d @ 1..) if width < 64 => fold::bits_for(((1 << width) - 1) / d),
+                        _ => width,
+                    }
+                }
+                BinOp::Shl | BinOp::Shr | BinOp::Sshr | BinOp::Pow => self.lint_width(scope, a),
                 BinOp::LogAnd | BinOp::LogOr => 1,
                 _ if comparison(*op).is_some() => 1,
                 _ => self.lint_width(scope, a).max(self.lint_width(scope, b)),
@@ -370,6 +413,18 @@ impl<'s> Elab<'_, 's, '_> {
             ExprKind::SysCall("$clog2", _) => 1,
             ExprKind::SysCall("$signed" | "$unsigned", args) => args.first().map_or(1, |a| self.lint_width(scope, a)),
             _ => self.type_of(scope, e).map_or(1, |t| t.width),
+        }
+    }
+
+    /// Valor de un literal o parámetro.
+    fn small_const(&self, scope: ScopeId, e: &Expr<'s>) -> Option<u64> {
+        match &e.kind {
+            ExprKind::Num(l) => l.value.try_u64(),
+            ExprKind::Ident(name) => match self.find(scope, name)?.0 {
+                Entity::Const(c) => c.value.try_u64(),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -402,13 +457,92 @@ impl<'s> Elab<'_, 's, '_> {
         let cond = self.condition(scope, &t[0])?;
         // Con condición constante la otra rama puede tener índices fuera de rango: no se elabora.
         match fold::as_const(&cond) {
-            Some(c) => self.elab(scope, &t[if c.is_zero() { 2 } else { 1 }], ty),
+            Some(c) => {
+                let (taken, skipped) = if c.is_zero() { (&t[2], &t[1]) } else { (&t[1], &t[2]) };
+                self.mark_read(scope, skipped)?;
+                self.elab(scope, taken, ty)
+            }
             None => {
                 let a = self.elab(scope, &t[1], ty)?;
                 let b = self.elab(scope, &t[2], ty)?;
                 Ok(fold::mux(cond, a, b))
             }
         }
+    }
+
+    /// Da por leídas las señales de una rama que un parámetro descarta: no merecen un aviso `UNUSED`.
+    fn mark_read(&mut self, scope: ScopeId, e: &Expr<'s>) -> R<()> {
+        self.enter(e.loc)?;
+        self.tick(1, e.loc)?;
+        let mut name = None;
+        let children: Vec<&Expr<'s>> = match &e.kind {
+            ExprKind::Num(_) => Vec::new(),
+            ExprKind::Ident(n) => {
+                name = Some(*n);
+                Vec::new()
+            }
+            ExprKind::Select(id, sels) => {
+                name = Some(id.name);
+                let mut parts = Vec::new();
+                for s in sels {
+                    match s {
+                        Select::Bit(a) => parts.push(a),
+                        Select::Part(a, b) | Select::Up(a, b) | Select::Down(a, b) => parts.extend([a, b]),
+                    }
+                }
+                parts
+            }
+            ExprKind::Unary(_, a) => vec![a],
+            ExprKind::Binary(_, a, b) => vec![a, b],
+            ExprKind::Ternary(t) => t.iter().collect(),
+            ExprKind::Concat(v) | ExprKind::Repl(_, v) | ExprKind::Call(_, v) | ExprKind::SysCall(_, v) => {
+                v.iter().collect()
+            }
+        };
+        match name.and_then(|n| self.find(scope, n)) {
+            Some((Entity::Var(s), _)) => self.vars[s].read = true,
+            Some((Entity::Mem(m), _)) => self.mems[m].read = true,
+            _ => {}
+        }
+        for c in children {
+            self.mark_read(scope, c)?;
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// Expresión de literales y parámetros. No vale una variable de bucle, que compara con muchos valores.
+    fn is_named_constant(&self, scope: ScopeId, e: &Expr<'s>) -> bool {
+        match &e.kind {
+            ExprKind::Num(_) => true,
+            ExprKind::Ident(name) => matches!(self.find(scope, name), Some((Entity::Const(_), _))),
+            ExprKind::Binary(_, a, b) => self.is_named_constant(scope, a) && self.is_named_constant(scope, b),
+            _ => false,
+        }
+    }
+
+    /// Comparaciones cuyo resultado no depende de la señal: `c == 20` con 4 bits, o `c < 0` sin signo.
+    fn warn_fixed_comparison(&mut self, op: BinOp, a: &Ir, b: &Ir, (signed, literal): (bool, bool), loc: Loc) {
+        let (Some(k), Some((lo, hi))) = (fold::as_const(b).and_then(Bits::try_u64), fold::range(a)) else { return };
+        if fold::as_const(a).is_some() || signed && !(fold::is_positive(a) && fold::is_positive(b)) {
+            return;
+        }
+        let result = match op {
+            BinOp::Eq if k < lo || k > hi => false,
+            BinOp::Ne if k < lo || k > hi => true,
+            // Con un parámetro suele ser una comprobación genérica (`dir < PROFUNDIDAD`), no un descuido.
+            BinOp::Lt | BinOp::Ge if literal && k <= lo => op == BinOp::Ge,
+            BinOp::Gt | BinOp::Le if literal && k >= hi => op == BinOp::Le,
+            BinOp::Lt | BinOp::Ge if literal && k > hi => op == BinOp::Lt,
+            _ => return,
+        };
+        let why = if k == 0 {
+            "sin 'signed', una señal nunca es negativa".to_string()
+        } else {
+            format!("la señal solo llega a {hi}; ¿le faltan bits?")
+        };
+        let result = if result { "siempre cierta" } else { "siempre falsa" };
+        self.diags.warn("CONST_COMPARE", format!("esta comparación es {result}: {why}"), loc);
     }
 
     fn elab_binary(&mut self, scope: ScopeId, op: BinOp, a: &Expr<'s>, b: &Expr<'s>, ty: Ty, loc: Loc) -> R<Ir> {
@@ -418,7 +552,12 @@ impl<'s> Elab<'_, 's, '_> {
         }
         if let Some((unsigned, signed)) = comparison(op) {
             let t = unify(self.type_of(scope, a)?, self.type_of(scope, b)?);
+            let literal = matches!(b.kind, ExprKind::Num(_));
+            let declared = self.is_named_constant(scope, b);
             let (a, b) = (self.elab(scope, a, t)?, self.elab(scope, b, t)?);
+            if declared && self.mode == Mode::Run {
+                self.warn_fixed_comparison(op, &a, &b, (t.signed, literal), loc);
+            }
             let bit = fold::binary(if t.signed { signed } else { unsigned }, a, b);
             return Ok(fold::resize(bit, ty.width, false));
         }
@@ -471,37 +610,38 @@ impl<'s> Elab<'_, 's, '_> {
 
     fn elab_division(&mut self, scope: ScopeId, modulo: bool, a: &Expr<'s>, b: &Expr<'s>, ty: Ty, loc: Loc) -> R<Ir> {
         let (a, b) = (self.elab(scope, a, ty)?, self.elab(scope, b, ty)?);
-        let Some(d) = fold::as_const(&b) else {
-            if self.mode != Mode::Run {
-                return self.not_constant("el divisor", loc);
-            }
-            let msg = "la división por un valor no constante no está soportada: diseña un divisor secuencial";
-            return self.error("UNSUPPORTED", msg, loc);
-        };
-        if d.is_zero() {
+        if fold::as_const(&b).is_some_and(Bits::is_zero) {
             return self.error("DIV_ZERO", "división entre cero", loc);
         }
-        if let Some(n) = fold::as_const(&a) {
-            self.tick(n.width() as usize * n.words().len(), loc)?;
-            return Ok(Ir::constant(fold::div_const(n, d, ty.signed, modulo)));
+        // Con ambos operandos no negativos basta el divisor sin signo, más pequeño.
+        let signed = ty.signed && !(fold::is_positive(&a) && fold::is_positive(&b));
+        if let (Some(d), false) = (fold::as_const(&b).filter(|d| d.iter().filter(|&b| b).count() == 1), signed) {
+            // Potencia de dos: solo son cables.
+            let k = d.iter().take_while(|&b| !b).count() as u32;
+            return Ok(match (modulo, k) {
+                (false, _) => fold::binary(BinaryOp::Shr, a, Ir::constant(Bits::from_u64(32, k as u64))),
+                (true, 0) => Ir::constant(Bits::zero(ty.width)),
+                (true, _) => fold::resize(fold::resize(a, k, false), ty.width, false),
+            });
         }
-        let ones = d.iter().filter(|&b| b).count();
-        // Con signo solo coincide con un desplazamiento si ambos operandos son positivos con seguridad.
-        let positive = !d.msb() && fold::range(&a).is_some_and(|r| r.1 >> (ty.width - 1).min(63) == 0);
-        if ones != 1 || (ty.signed && !positive) {
-            let what = if ty.signed && ones == 1 { "de un operando con signo " } else { "" };
-            let msg = format!("la división {what}solo está soportada sin signo y entre una potencia de dos constante");
-            return self.error("UNSUPPORTED", msg, loc);
+        if fold::as_const(&a).is_some() && fold::as_const(&b).is_some() {
+            self.tick(ty.width as usize * ty.width as usize / WIDE, loc)?;
+        } else if self.mode == Mode::Run && !self.division_noted {
+            self.division_noted = true;
+            let msg = format!(
+                "'{}' se implementa con un divisor combinacional, que gasta muchas LUT y es muy lento (mira la \
+                 Fmax). Si necesitas velocidad, divide en varios ciclos: un bit del cociente por flanco",
+                if modulo { "%" } else { "/" }
+            );
+            self.diags.info("DIVISION", msg, loc);
         }
-        let k = d.iter().take_while(|&b| !b).count() as u32;
-        if !modulo {
-            return Ok(fold::binary(BinaryOp::Shr, a, Ir::constant(Bits::from_u64(32, k as u64))));
-        }
-        Ok(if k == 0 {
-            Ir::constant(Bits::zero(ty.width))
-        } else {
-            fold::resize(fold::resize(a, k, false), ty.width, false)
-        })
+        let op = match (modulo, signed) {
+            (false, false) => BinaryOp::Div,
+            (true, false) => BinaryOp::Rem,
+            (false, true) => BinaryOp::DivS,
+            (true, true) => BinaryOp::RemS,
+        };
+        Ok(fold::binary(op, a, b))
     }
 
     /// Operandos autodeterminados, en su propio ancho.
@@ -509,7 +649,7 @@ impl<'s> Elab<'_, 's, '_> {
         match &e.kind {
             ExprKind::Num(l) => {
                 if l.wild.is_some() {
-                    self.warn_wild(e.loc);
+                    self.warn_wild(l.tristate, e.loc);
                 }
                 Ok(Ir::constant(l.value.clone()))
             }
@@ -555,10 +695,17 @@ impl<'s> Elab<'_, 's, '_> {
         }
     }
 
-    fn warn_wild(&mut self, loc: Loc) {
-        if !self.wild_ok {
-            let msg = "los dígitos x/z no existen en una FPGA: se tratan como 0 (solo son comodines en casez/casex)";
+    fn warn_wild(&mut self, tristate: bool, loc: Loc) {
+        if self.wild_ok {
+            return;
+        }
+        if tristate {
+            let msg =
+                "dentro de una FPGA no hay alta impedancia: 'z' se trata como 0. Para que varias fuentes compartan \
+                       una señal, usa un multiplexor ('?:' o 'case')";
             self.diags.warn("XZ_VALUE", msg, loc);
+        } else {
+            self.diags.info("XZ_VALUE", "'x' («no importa») se sintetiza como 0", loc);
         }
     }
 
@@ -624,7 +771,7 @@ impl<'s> Elab<'_, 's, '_> {
             }
             Entity::Const(c) => {
                 if c.wild.is_some() {
-                    self.warn_wild(id.loc);
+                    self.warn_wild(false, id.loc);
                 }
                 Ir::constant(c.value.clone())
             }

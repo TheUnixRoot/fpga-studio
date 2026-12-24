@@ -104,6 +104,38 @@ fn combinational_sequential_fsm_and_memory_idioms() {
              endmodule",
         ),
         (
+            "banco de registros con reset síncrono",
+            "module t(input clk, input rst, input we, input [2:0] wa, ra, rb, input [7:0] d, output [7:0] a, b);
+             reg [7:0] r [0:7]; integer i; assign a = r[ra], b = r[rb];
+             always @(posedge clk) if (rst) for (i = 0; i < 8; i = i + 1) r[i] <= i; else if (we) r[wa] <= d;
+             endmodule",
+        ),
+        (
+            "banco de registros con reset asíncrono",
+            "module t(input clk, input rst_n, input we, input [2:0] wa, ra, input [4:0] d, output [4:0] a);
+             reg [4:0] r [0:5]; integer i; assign a = (ra != 0) ? r[ra] : 5'd0;
+             always @(posedge clk or negedge rst_n) if (!rst_n) for (i = 0; i < 6; i = i + 1) r[i] <= 5'd0;
+               else if (we) r[wa] <= d;
+             endmodule",
+        ),
+        (
+            "línea de retardo y dos puertos de escritura",
+            "module t(input clk, input w0, w1, input [1:0] a0, a1, input [5:0] d, output [5:0] q, output reg [7:0] s);
+             reg [5:0] z [0:3], m [0:3]; integer i; initial m[2] = 6'h2a; assign q = z[3] ^ m[a0];
+             always @(posedge clk) begin z[0] <= d; for (i = 1; i < 4; i = i + 1) z[i] <= z[i-1];
+               if (w0) m[a0] <= d; if (w1) m[a1][3:0] <= ~d[3:0]; end
+             always @* begin s = 0; for (i = 0; i < 4; i = i + 1) s = s + z[i]; end
+             endmodule",
+        ),
+        (
+            "división",
+            "module t(input [9:0] n, input [4:0] d, input signed [6:0] sn, input signed [3:0] sd, output [3:0] c, x, u,
+                      output [9:0] q, output [4:0] r, output signed [6:0] sq, sr, sk);
+             assign c = n / 100, x = (n / 10) % 10, u = n % 10, q = n / d, r = n % d;
+             assign sq = sn / sd, sr = sn % sd, sk = sn / 4;
+             endmodule",
+        ),
+        (
             "jerarquía y generate",
             "module fa(input a, b, c, output s, co); assign {co, s} = a + b + c; endmodule
              module add #(parameter W = 4)(input [W-1:0] a, b, output [W:0] s); wire [W:0] c; assign c[0] = 1'b0;

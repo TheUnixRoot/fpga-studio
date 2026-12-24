@@ -261,14 +261,32 @@ fn parse_set_io(words: &[(u32, &str)], line: u32) -> Result<PcfEntry, Diagnostic
     }
     let (port, pin) = match args[..] {
         [port, pin] => (port, pin),
+        [_, _, (col, extra), ..] if extra.starts_with("//") => {
+            return Err(syntax(col, "los comentarios de un .pcf empiezan por '#', no por '//'".into()));
+        }
         [_, _, (col, extra), ..] => return Err(syntax(col, format!("sobra '{}' al final de la línea", quote(extra)))),
         _ => return Err(syntax(end, "se esperaba: set_io <puerto> <pin>, p. ej. set_io led[0] LED[0]".into())),
     };
+    for (col, text) in [port, pin] {
+        if let Some(c) = text.chars().last().filter(|c| matches!(c, ';' | ',')) {
+            let col = col.saturating_add(text.chars().count() as u32 - 1);
+            return Err(syntax(
+                col,
+                format!("sobra '{c}': puerto y pin se separan con espacios y la línea no lleva final"),
+            ));
+        }
+    }
     let (name, bits) = split_port(port.1).ok_or_else(|| {
         syntax(port.0, format!("puerto mal escrito: '{}'; usa nombre, nombre[3] o nombre[7:0]", quote(port.1)))
     })?;
     let pins = BoardPin::parse_range(pin.1).ok_or_else(|| {
-        let msg = format!("pin desconocido '{}'; la placa tiene {PIN_HELP}", quote(pin.1));
+        let bank = BANKS.iter().find(|b| b.0.eq_ignore_ascii_case(pin.1));
+        let msg = match bank {
+            Some((name, n, _)) => {
+                format!("falta el índice de '{name}': escribe {name}[0], o {name}[{}:0] para un bus", n - 1)
+            }
+            None => format!("pin desconocido '{}'; la placa tiene {PIN_HELP}", quote(pin.1)),
+        };
         Diagnostic::error(Stage::Pcf, "PCF_UNKNOWN_PIN", msg, Loc::new(line, pin.0))
     })?;
     let bits = match bits {
@@ -308,7 +326,11 @@ pub fn parse_pcf(text: &str) -> DResult<Pcf> {
         let words = words(content);
         let Some(&(col, cmd)) = words.first() else { continue };
         if cmd != "set_io" {
-            let msg = format!("orden desconocida '{}'; solo se admite set_io", quote(cmd));
+            let hint = match cmd {
+                "set_property" | "create_clock" | "NET" => ": es un fichero de Vivado o ISE (.xdc/.ucf), no un .pcf",
+                _ => "",
+            };
+            let msg = format!("orden desconocida '{}'{hint}; solo se admite set_io <puerto> <pin>", quote(cmd));
             diags.push(Diagnostic::error(Stage::Pcf, "PCF_SYNTAX", msg, Loc::new(line, col)));
             continue;
         }
@@ -495,7 +517,7 @@ pub fn bind(pcf: &Pcf, ports: &[TopPort]) -> DResult<(PinMap, Vec<Diagnostic>)> 
             PortDir::Input => "valdrá siempre 0",
             PortDir::Output => "no se verá en la placa",
         };
-        let msg = format!("'{what}' no tiene pin asignado en el .pcf: {effect}");
+        let msg = format!("'{what}' no tiene pin en la placa: {effect}");
         warnings.push(Diagnostic::warning(Stage::Pcf, "PCF_UNCONSTRAINED", msg, Loc::default()));
     }
     let raw_seg = map.pins.iter().any(|p| matches!(p.pin, BoardPin::An(_) | BoardPin::Seg(_)));
@@ -520,6 +542,17 @@ enum Role {
     Other,
 }
 
+/// Entradas de 1 bit cuyo nombre indica un reset activo a nivel bajo.
+pub fn active_low_resets(ports: &[TopPort]) -> impl Iterator<Item = usize> + '_ {
+    const NAMES: [&str; 8] = ["rst_n", "rstn", "reset_n", "resetn", "nrst", "nreset", "n_rst", "n_reset"];
+    let matches = |p: &TopPort| {
+        let lower = p.name.to_lowercase();
+        let name = lower.strip_suffix("_i").unwrap_or(&lower);
+        p.dir == PortDir::Input && p.nets.len() == 1 && NAMES.iter().any(|s| name.ends_with(s))
+    };
+    ports.iter().enumerate().filter(move |(_, p)| matches(p)).map(|(i, _)| i)
+}
+
 fn guess_role(port: &TopPort) -> Role {
     let lower = port.name.to_lowercase();
     let mut n = lower.as_str();
@@ -531,14 +564,12 @@ fn guess_role(port: &TopPort) -> Role {
     let single = port.nets.len() == 1;
     match port.dir {
         PortDir::Input => {
-            // Un reset activo a nivel bajo va a un interruptor: con el botón suelto no arrancaría nunca.
-            let active_low = ["rst_n", "rstn", "reset_n", "resetn", "nrst", "nreset", "n_rst", "n_reset"];
             if single && (starts(&["clk", "clock", "reloj"]) || n.ends_with("clk") || n.ends_with("clock")) {
                 Role::Clock
-            } else if single
-                && !active_low.iter().any(|s| n.ends_with(s))
-                && (starts(&["rst", "reset"]) || n.ends_with("rst") || n.ends_with("reset"))
-            {
+            } else if active_low_resets(std::slice::from_ref(port)).next().is_some() {
+                // No va al botón RST: suelto vale 0 y el diseño no arrancaría nunca.
+                Role::Other
+            } else if single && (starts(&["rst", "reset"]) || n.ends_with("rst") || n.ends_with("reset")) {
                 Role::Reset
             } else if starts(&["btn", "button", "boton", "key", "push"]) {
                 Role::Button
@@ -549,8 +580,10 @@ fn guess_role(port: &TopPort) -> Role {
             }
         }
         PortDir::Output => match n {
-            "an" | "anode" | "anodes" | "anodos" if port.nets.len() <= 4 => Role::Anode,
-            "seg" | "segs" | "segments" | "segmentos" if port.nets.len() <= 8 => Role::Segments,
+            _ if (n == "an" || starts(&["anode", "anodo"])) && port.nets.len() <= 8 => Role::Anode,
+            "seg" | "segs" | "sseg" | "segments" | "segmentos" | "cathodes" | "catodos" if port.nets.len() <= 8 => {
+                Role::Segments
+            }
             _ if starts(&["led"]) => Role::Led,
             _ if starts(&["seg", "value", "valor", "hex", "display"]) => Role::SegValue,
             _ => Role::Other,
@@ -581,7 +614,13 @@ impl FreePins {
 pub fn auto_pcf(ports: &[TopPort]) -> String {
     let mut free = FreePins::new();
     let mut slots: Vec<Vec<Option<BoardPin>>> = ports.iter().map(|p| vec![None; p.nets.len()]).collect();
-    let roles: Vec<Role> = ports.iter().map(guess_role).collect();
+    let mut roles: Vec<Role> = ports.iter().map(guess_role).collect();
+    if roles.contains(&Role::Anode) && !roles.contains(&Role::Segments) {
+        // Con ánodos, los siete segmentos pueden llamarse de cualquier forma (`LED_out`, `display`...).
+        if let Some(i) = ports.iter().position(|p| p.dir == PortDir::Output && p.nets.len() == 7) {
+            roles[i] = Role::Segments;
+        }
+    }
     let mux = roles.contains(&Role::Anode) && roles.contains(&Role::Segments);
     for (role, slot) in roles.iter().zip(&mut slots) {
         match role {
@@ -605,8 +644,8 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
                 free.give(slot, |p| matches!(p, BoardPin::Sw(_)));
                 free.give(slot, |p| matches!(p, BoardPin::Btn(_)));
             }
-            // Un octavo segmento es el punto decimal, que esta placa no tiene.
-            PortDir::Output if mux && *role == Role::Segments => {}
+            // Un octavo segmento es el punto decimal, que esta placa no tiene; tampoco más de 4 dígitos.
+            PortDir::Output if mux && matches!(role, Role::Segments | Role::Anode) => {}
             PortDir::Output => {
                 free.give(slot, |p| matches!(p, BoardPin::Led(_)));
                 if !mux {
@@ -832,6 +871,39 @@ mod tests {
                 ("PCF_WIDTH", Some(9), Some(8)),
             ]
         );
+    }
+
+    #[test]
+    fn student_mistakes_get_specific_advice() {
+        let cases = [
+            ("set_io clk CLK;", 15, "sobra ';'"),
+            ("set_io clk, CLK", 11, "sobra ','"),
+            ("set_io clk CLK // reloj", 16, "por '#'"),
+            ("set_io sw SW", 11, "SW[15:0]"),
+            ("set_property PACKAGE_PIN W5 [get_ports clk]", 1, "Vivado"),
+        ];
+        for (text, col, advice) in cases {
+            let e = parse_pcf(text).unwrap_err();
+            assert_eq!((e.len(), e[0].col), (1, Some(col)), "{text}: {}", e[0]);
+            assert!(e[0].message.contains(advice), "{text}: {}", e[0]);
+        }
+    }
+
+    #[test]
+    fn auto_pcf_recognises_common_display_names() {
+        // Nombres del ejemplo de Basys 3 más copiado.
+        let ports = vec![
+            port("clock_100Mhz", PortDir::Input, 2, 1),
+            port("resetn", PortDir::Input, 3, 1),
+            port("Anode_Activate", PortDir::Output, 10, 4),
+            port("LED_out", PortDir::Output, 20, 7),
+        ];
+        let (map, warn) = bind(&parse_pcf(&auto_pcf(&ports)).unwrap(), &ports).unwrap();
+        assert!(warn.is_empty());
+        assert_eq!(map.pin_of(0, 0), Some(BoardPin::Clk));
+        assert_eq!(map.pin_of(2, 3), Some(BoardPin::An(3)));
+        assert_eq!(map.pin_of(3, 6), Some(BoardPin::Seg(6)));
+        assert_eq!(active_low_resets(&ports).collect::<Vec<_>>(), [1]);
     }
 
     #[test]

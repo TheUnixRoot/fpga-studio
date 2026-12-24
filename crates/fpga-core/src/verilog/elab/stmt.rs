@@ -161,7 +161,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
             }
             let driver = self.mems[mem].driver;
             if driver != 0 && driver != self.proc.driver {
-                self.multidriven(id.name.to_string(), driver, id.loc);
+                self.multidriven(id.name.to_string(), true, driver, id.loc);
             }
             self.mems[mem].driver = self.proc.driver;
         }
@@ -195,7 +195,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
         match (w, kind) {
             (Write::Continuous, VarKind::Reg | VarKind::Integer) => {
                 let msg = format!(
-                    "'{}' es 'reg' y no admite una asignación continua: decláralo 'wire' o asígnalo en un 'always'",
+                    "'{}' es 'reg': no se le puede dar valor con 'assign' ni conectarlo a la salida de una instancia. Decláralo \
+                     'wire', o asígnalo dentro de un 'always'",
                     id.name
                 );
                 self.error("ASSIGN_TO_REG", msg, id.loc)
@@ -258,7 +259,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
                 self.async_process(scope, edges, body, loc)
             }
             _ => {
-                let msg = "un flip-flop admite como mucho un reloj y un reset asíncrono en la lista de sensibilidad";
+                let msg = "un biestable admite como mucho un reloj y un reset asíncrono en la lista de sensibilidad";
                 self.error("INVALID_SEQ", msg, loc)
             }
         }
@@ -290,7 +291,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
             body = only;
         }
         let StmtKind::If { cond, then_s, else_s } = &body.kind else {
-            let msg = "con dos flancos el bloque debe ser un único 'if (reset) ... else ...' que pruebe el reset";
+            let msg = "un biestable solo tiene un reloj: con dos flancos, uno debe ser un reset asíncrono y el bloque un único \
+                       'if (reset) ... else ...'. Para detectar otra señal, muestréala con el reloj";
             return self.error("INVALID_SEQ", msg, body.loc);
         };
         let test = self.condition(scope, cond)?;
@@ -302,9 +304,13 @@ impl<'a, 's> Elab<'a, 's, '_> {
         };
         let (clock, edge) = (edges[1 - reset], edges[reset]);
         if edge.posedge != level {
-            let (have, want) = if level { ("negedge", "posedge") } else { ("posedge", "negedge") };
-            let msg =
-                format!("el reset se comprueba con el nivel contrario a su flanco: usa '{want}' en vez de '{have}'");
+            let name = &self.design.signals[edge.sig].name;
+            let name = name.rsplit('.').next().unwrap_or(name);
+            let (have, test, want) = if level { ("negedge", "!", "posedge") } else { ("posedge", "", "negedge") };
+            let msg = format!(
+                "el bloque se dispara con '{have} {name}' pero el 'if' comprueba el nivel contrario: escribe 'if \
+                 ({test}{name})', o '{want} {name}' en la lista"
+            );
             return self.error("INVALID_SEQ", msg, cond.loc);
         }
         let (mut on, mut off) = (Vec::new(), Vec::new());
@@ -319,6 +325,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
 
     fn check_sensitivity(&mut self, scope: ScopeId, list: &[(Option<bool>, Expr<'s>)], loc: Loc) -> R<()> {
         let mut listed = BTreeSet::new();
+        let mut idle = false;
         for (_, e) in list {
             let id = match &e.kind {
                 ExprKind::Ident(name) => Ident { name, loc: e.loc },
@@ -327,7 +334,19 @@ impl<'a, 's> Elab<'a, 's, '_> {
             };
             if let Entity::Var(sig) = self.lookup(scope, id)?.0 {
                 listed.insert(sig);
+                if !self.proc.reads.contains(&sig) && !self.proc.writes.contains(&sig) {
+                    idle = true;
+                    let msg = format!(
+                        "'{0}' está en la lista de sensibilidad pero el bloque no lo usa. Si es el reloj, falta el \
+                         flanco: 'always @(posedge {0})'; tal como está, es lógica combinacional",
+                        id.name
+                    );
+                    self.diags.warn("MISSING_EDGE", msg, e.loc);
+                }
             }
+        }
+        if idle {
+            return Ok(());
         }
         let missing: Vec<&str> = self
             .proc
@@ -425,8 +444,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
         }
         // Se evalúa también el lado derecho aunque falle el destino, para dar ambos errores.
         let target = self.lvalue(scope, lhs, kind);
-        let width = target.as_ref().map_or(0, LValue::width);
-        let value = self.assigned(scope, rhs, width.max(1), loc, false);
+        let width = target.as_ref().map_or(limits::MAX_WIDTH, LValue::width);
+        let value = self.assigned(scope, rhs, width, loc, None);
         let (lhs, rhs) = (target?, value?);
         self.flush_pre(out);
         let memory = has_memory(&lhs);
@@ -522,6 +541,19 @@ impl<'a, 's> Elab<'a, 's, '_> {
         Ok((subject, all))
     }
 
+    /// Dos ramas con el mismo valor: la segunda no se ejecuta nunca.
+    fn warn_repeated(&mut self, arms: &[CaseArm<'s>], patterns: &[Vec<CasePattern>]) {
+        let mut seen: HashMap<(&Bits, &Option<Bits>), u32> = HashMap::new();
+        let locs = arms.iter().flat_map(|a| a.patterns.iter().map(|p| p.loc));
+        for (p, loc) in patterns.iter().flatten().zip(locs) {
+            let Some(value) = fold::as_const(&p.value) else { continue };
+            if let Some(line) = seen.insert((value, &p.mask), loc.line) {
+                let msg = format!("este valor ya está en la rama de la línea {line}, que es la que se ejecuta");
+                self.diags.warn("CASE_REPEATED", msg, loc);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn case_stmt(
         &mut self,
@@ -534,6 +566,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
         out: &mut Vec<IrStmt>,
     ) -> R<()> {
         let (subject, patterns) = self.case_values(scope, kind, subject, arms)?;
+        self.warn_repeated(arms, &patterns);
         self.flush_pre(out);
         if let Some(hit) = static_arm(&subject, &patterns) {
             let taken = hit.and_then(|i| arms.get(i)).map(|a| &a.body).or(default);
@@ -646,7 +679,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
         let mut values = Vec::with_capacity(args.len());
         for (d, a) in f.decls.iter().filter(|d| d.dir.is_some()).zip(args) {
             let width = self.decl_width(home, d)?;
-            values.push(self.assigned(scope, a, width, a.loc, false)?);
+            values.push(self.assigned(scope, a, width, a.loc, None)?);
         }
         self.enter(id.loc)?;
         let constant: Option<Vec<Bits>> = values.iter().map(|v| fold::as_const(v).cloned()).collect();

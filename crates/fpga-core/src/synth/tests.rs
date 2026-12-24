@@ -153,6 +153,10 @@ impl<'a> RefSim<'a> {
                     Add => a.add(&b),
                     Sub => a.sub(&b),
                     Mul => a.mul(&b),
+                    Div => a.div_rem(&b).0,
+                    Rem => a.div_rem(&b).1,
+                    DivS => a.div_rem_signed(&b).0,
+                    RemS => a.div_rem_signed(&b).1,
                     And => a.and(&b),
                     Or => a.or(&b),
                     Xor => a.xor(&b),
@@ -474,7 +478,7 @@ impl Gen {
         let any = 1 + r.below(12) as u32;
         match r.below(if w == 1 { 22 } else { 16 }) {
             0..=6 => {
-                let op = [Add, Sub, Mul, And, Or, Xor, Add, Sub][r.below(8) as usize];
+                let op = [Add, Sub, Mul, And, Or, Xor, Add, Sub, Div, Rem, DivS, RemS][r.below(12) as usize];
                 Expr::binary(op, self.expr(w, d), self.expr(w, d))
             }
             7 | 8 => {
@@ -672,11 +676,21 @@ fn random_design(seed: u64) -> Design {
             let (x, y) = (write(&mut g), write(&mut g));
             let y = when(g.expr(1, 1), y, None);
             body.push(when(g.expr(1, 1), x, Some(y)));
+            // Otra escritura en el mismo flanco: la memoria se convierte en registros.
+            if g.rng.chance(40) {
+                body.push(write(&mut g));
+            }
         }
         let reset = g.rng.chance(50).then(|| {
             let n = if g.rng.chance(50) { 1 } else { 2 };
             let body = pair.iter().take(n).map(|&(s, w)| set(at(s, 0, w), Expr::constant(g.rng.bits(w)), mode(s)));
-            let body = Box::new(Stmt::Block(body.collect()));
+            let mut body: Vec<Stmt> = body.collect();
+            if let (Some(&(mem, width, depth)), true) = (g.mems.first(), first == regs[0].0 && g.rng.chance(30)) {
+                let addr = c(addr_bits(depth), g.rng.below(depth as u64));
+                let word = Expr::constant(g.rng.bits(width));
+                body.push(set(LValue::Mem { mem, addr, lsb: 0, width }, word, false));
+            }
+            let body = Box::new(Stmt::Block(body));
             AsyncReset { edge: Edge { sig: rst, bit: 0, posedge: g.rng.chance(50) }, body }
         });
         b.seq_reset(reset, Stmt::Block(body));
@@ -696,14 +710,16 @@ fn random_designs_match_reference() {
 #[test]
 fn every_operator_matches_bits() {
     let mut rng = Rng::new(7);
-    let ops = [Add, Sub, Mul, And, Or, Xor, Shl, Shr, Sshr, Eq, Ne, Lt, Le, Gt, Ge, LtS, LeS, GtS, GeS];
+    let ops =
+        [Add, Sub, Mul, Div, Rem, DivS, RemS, And, Or, Xor, Shl, Shr, Sshr, Eq, Ne, Lt, Le, Gt, Ge, LtS, LeS, GtS, GeS];
     for (k, w) in [1u32, 2, 3, 7, 16, 33, 70].into_iter().enumerate() {
         let mut b = B::new();
         let (x, y) = (b.input("x", w), b.input("y", w));
         let n = b.input("n", 8);
         let k9 = Expr::constant(rng.bits(w));
         let mut outs: Vec<Expr> = Vec::new();
-        for op in ops {
+        // Un divisor de 70 bits ya no cabe en ningún chip.
+        for op in ops.into_iter().filter(|op| w < 70 || !matches!(op, Div | Rem | DivS | RemS)) {
             let shift = matches!(op, Shl | Shr | Sshr);
             outs.push(Expr::binary(op, b.e(x), if shift { b.e(n) } else { b.e(y) }));
             outs.push(Expr::binary(op, b.e(x), k9.clone()));
@@ -914,20 +930,77 @@ fn byte_enables_and_exclusive_writes_share_the_port() {
 }
 
 #[test]
-fn conflicting_memory_writes_are_errors() {
+fn small_memories_with_impossible_accesses_become_registers() {
+    // Anchos que son o no potencia de dos y profundidades con direcciones que no existen.
+    for (seed, (width, depth)) in [(8, 16), (1, 4), (5, 5), (11, 3), (3, 1)].into_iter().enumerate() {
+        let mut b = B::new();
+        let bits = addr_bits(depth);
+        let (we, rst) = (b.input("we", 1), b.input("rst", 1));
+        let (a, a2, d) = (b.input("a", bits), b.input("a2", bits), b.input("d", width));
+        let (q, r) = (b.output("q", width), b.output("r", width));
+        let m = b.mem("ram", width, depth);
+        b.0.memories[m].init = (0..depth as u64).map(|i| (i * 7 + 1) & ((1 << width) - 1)).collect();
+        b.assign(b.all(q), load(m, b.e(a), width));
+        b.assign(b.all(r), load(m, Expr::binary(Xor, b.e(a2), load(m, b.e(a), width).resize(bits, false)), width));
+        let clear = |k: u32| set(mem_at(m, c(bits, k as u64), 0, width), c(width, k as u64), false);
+        let low = Expr::slice(b.e(d), 0, 1);
+        let write = Stmt::Block(vec![
+            when(b.e(we), set(mem_at(m, b.e(a), 0, width), b.e(d), false), None),
+            set(mem_at(m, b.e(a2), width - 1, 1), low, false),
+        ]);
+        b.seq(when(b.e(rst), Stmt::Block((0..depth).map(clear).collect()), Some(write)));
+        let out = check(&b.0, 300, seed as u64);
+        assert_eq!((out.stats.brams, out.stats.dffs), (0, (width * depth) as usize));
+        assert_eq!(codes(&out), ["MEM_AS_REGS"]);
+        assert!(out.netlist.signals.iter().any(|s| s.name == "ram[0]" && s.bits.len() == width as usize));
+    }
+}
+
+#[test]
+fn only_the_memories_that_need_it_are_converted() {
     let mut b = B::new();
-    let (we, a) = (b.input("we", 1), b.input("a", 4));
-    let q = b.output("q", 8);
-    let m = b.mem("ram", 8, 16);
-    b.assign(b.all(q), load(m, b.e(a), 8));
-    let first = when(b.e(we), set(mem_at(m, b.e(a), 0, 8), c(8, 1), false), None);
-    let second = set(mem_at(m, c(4, 3), 0, 8), c(8, 1), false);
-    let mut two = B(b.0.clone());
-    b.seq(Stmt::Block(vec![first.clone(), second.clone()]));
-    assert_eq!(b.error().code, "MULTI_WRITE");
-    two.seq(first);
-    two.seq(second);
-    assert_eq!(two.error().code, "MULTI_WRITE");
+    let (we, a, d) = (b.input("we", 1), b.input("a", 4), b.input("d", 8));
+    let (q, r) = (b.output("q", 8), b.output("r", 8));
+    let (ram, line) = (b.mem("ram", 8, 16), b.mem("linea", 8, 4));
+    b.assign(b.all(q), load(ram, b.e(a), 8));
+    b.assign(b.all(r), load(line, c(2, 3), 8));
+    let shift = |i: u64| set(mem_at(line, c(2, i), 0, 8), load(line, c(2, i - 1), 8), false);
+    let first = set(mem_at(line, c(2, 0), 0, 8), b.e(d), false);
+    let write = when(b.e(we), set(mem_at(ram, b.e(a), 0, 8), b.e(d), false), None);
+    b.seq(Stmt::Block(vec![write, first, shift(1), shift(2), shift(3)]));
+    let out = check(&b.0, 200, 3);
+    assert_eq!((out.stats.brams, out.stats.dffs), (1, 32));
+    assert!(out.diagnostics[0].message.contains("'linea'"));
+}
+
+#[test]
+fn large_or_shared_memories_are_errors() {
+    let design = |depth: u32| {
+        let mut b = B::new();
+        let bits = addr_bits(depth);
+        let (we, a) = (b.input("we", 1), b.input("a", bits));
+        let q = b.output("q", 8);
+        let m = b.mem("ram", 8, depth);
+        b.assign(b.all(q), load(m, b.e(a), 8));
+        let first = when(b.e(we), set(mem_at(m, b.e(a), 0, 8), c(8, 1), false), None);
+        (b, first, set(mem_at(m, c(bits, 3), 0, 8), c(8, 1), false))
+    };
+    let limit = MAX_REGISTER_MEMORY_BITS / 8;
+    let (mut b, first, second) = design(limit);
+    b.seq(Stmt::Block(vec![first, second]));
+    assert_eq!(codes(&b.synth()), ["MEM_AS_REGS"]);
+    let (mut b, first, second) = design(limit + 1);
+    b.seq(Stmt::Block(vec![first, second]));
+    let e = b.error();
+    assert_eq!(e.code, "MULTI_WRITE");
+    assert!(e.message.contains("2056 bits") && e.message.contains("máximo 2048"), "{}", e.message);
+    // El orden entre dos `always` no está definido: no se puede hacer ni con registros.
+    let (mut b, first, second) = design(16);
+    b.seq(first);
+    b.seq(second);
+    let e = b.error();
+    assert_eq!(e.code, "MULTI_WRITE");
+    assert!(e.message.contains("dos bloques `always`"), "{}", e.message);
 }
 
 #[test]

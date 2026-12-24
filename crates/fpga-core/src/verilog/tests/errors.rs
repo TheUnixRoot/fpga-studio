@@ -85,8 +85,6 @@ fn unsupported_constructs() {
         ("initial #5 r = 1;", 10),
         ("always #5 r = 1;", 2),
         ("initial $readmemh(\"x\", r);", 10),
-        ("always @(posedge a) r <= a / b;", 29),
-        ("always @(posedge a) r <= b % 3;", 29),
         ("always @(posedge a) r <= 2 ** b;", 29),
         ("defparam u.x = 1;", 2),
         ("logic x;", 2),
@@ -195,6 +193,14 @@ fn common_idioms_are_silent() {
         always @(posedge clk) begin cnt <= cnt + 1; if (cnt == N - 1) cnt <= 0; q <= cnt - 1; sh <= {sh[N-2:0], a[0]}; end
         always @(cnt, sh, a) begin w = 0; for (i = 0; i < 4; i = i + 1) if (a == i) w = w + i; w = w << 1 | sh[N-1] | cnt * 2; end
         assign z = s >>> 1; endmodule");
+}
+
+#[test]
+fn signals_of_a_branch_discarded_by_a_parameter_count_as_used() {
+    clean(
+        "module t #(parameter P = 0) (input clk, input [1:0] a, output [3:0] y); reg [3:0] r; reg [3:0] m [0:3];
+        always @(posedge clk) begin r <= ~y; m[a] <= y; end assign y = P ? (r + 1) ^ {m[r[1:0]]} : a; endmodule",
+    );
 }
 
 #[test]

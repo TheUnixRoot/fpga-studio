@@ -25,31 +25,41 @@ module pipeline_timing (
     reg [15:0] e0;
     always @(posedge clk) e0 <= sw;
 
-    // Copias retrasadas de la entrada: cada etapa necesita SUS operandos en el ciclo en que
-    // le llega la suma parcial. Sin segmentar no se usan y la síntesis las elimina.
-    reg [15:0] e1, e2, e3;
-    always @(posedge clk) begin
-        e1 <= e0;
-        e2 <= e1;
-        e3 <= e2;
-    end
-    wire [15:0] x1, x2, x3;
-    assign x1 = PIPELINED ? e1 : e0;
-    assign x2 = PIPELINED ? e2 : e0;
-    assign x3 = PIPELINED ? e3 : e0;
-
     // Cada resultado lleva 9 bits: {acarreo, suma}.
-    wire [8:0] s1, s2, s3, s4;     // salida de cada sumador
-    reg  [8:0] r1, r2, r3;         // registros intermedios
-    wire [8:0] t1, t2, t3;         // lo que ve la etapa siguiente
-    always @(posedge clk) begin
-        r1 <= s1;
-        r2 <= s2;
-        r3 <= s3;
-    end
-    assign t1 = PIPELINED ? r1 : s1;
-    assign t2 = PIPELINED ? r2 : s2;
-    assign t3 = PIPELINED ? r3 : s3;
+    wire [8:0]  s1, s2, s3, s4;    // salida de cada sumador
+    wire [8:0]  t1, t2, t3;        // suma parcial que ve la etapa siguiente
+    wire [15:0] x1, x2, x3;        // entrada que ve la etapa siguiente
+
+    // PIPELINED es constante: solo se construye una de las dos ramas.
+    generate
+        if (PIPELINED) begin : segmentado
+            reg [8:0]  r1, r2, r3; // sumas parciales
+            // Copias retrasadas de la entrada: cada etapa necesita SUS operandos en el
+            // ciclo en que le llega la suma parcial.
+            reg [15:0] e1, e2, e3;
+            always @(posedge clk) begin
+                r1 <= s1;
+                r2 <= s2;
+                r3 <= s3;
+                e1 <= e0;
+                e2 <= e1;
+                e3 <= e2;
+            end
+            assign t1 = r1;
+            assign t2 = r2;
+            assign t3 = r3;
+            assign x1 = e1;
+            assign x2 = e2;
+            assign x3 = e3;
+        end else begin : directo
+            assign t1 = s1;
+            assign t2 = s2;
+            assign t3 = s3;
+            assign x1 = e0;
+            assign x2 = e0;
+            assign x3 = e0;
+        end
+    endgenerate
 
     sumador8 u1 (.a(e0[7:0]), .b(e0[15:8]),            .cin(1'b0),  .s(s1));
     sumador8 u2 (.a(t1[7:0]), .b({x1[3:0], x1[15:12]}), .cin(t1[8]), .s(s2));

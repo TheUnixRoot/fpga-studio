@@ -28,8 +28,8 @@ fn module(kind: &str, width: u32, expr: &str) -> String {
     s + &format!("assign y = {expr};\nendmodule\n")
 }
 
-/// Cada línea es `ancho|V o C|expresión|valor según vvp`. Las `C` (división y potencia) solo se
-/// prueban con operandos constantes; las demás, también con señales.
+/// Cada línea es `ancho|V o C|expresión|valor según vvp`. Las `C` (división y potencia) se prueban con
+/// señales solo si no hay potencias; las demás, siempre.
 #[test]
 fn matches_iverilog() {
     let mut failures = Vec::new();
@@ -39,7 +39,7 @@ fn matches_iverilog() {
         let (width, class, value) = (f[0].parse().unwrap(), f[1], f[f.len() - 1]);
         let expr = f[2..f.len() - 1].join("|");
         for kind in ["localparam", "reg"] {
-            if class == "C" && kind == "reg" {
+            if class == "C" && kind == "reg" && expr.contains("**") {
                 continue;
             }
             let got = match compile_verilog(&module(kind, width, &expr), None) {

@@ -127,7 +127,7 @@ fn expr(d: &Design, e: &Expr) -> C {
         }
         ExprKind::Binary { op, a, b } => {
             let ok = match op {
-                Add | Sub | Mul | And | Or | Xor => a.width == e.width && b.width == e.width,
+                Add | Sub | Mul | Div | Rem | DivS | RemS | And | Or | Xor => a.width == e.width && b.width == e.width,
                 Shl | Shr | Sshr => a.width == e.width,
                 _ => a.width == b.width && e.width == 1,
             };

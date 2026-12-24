@@ -267,6 +267,14 @@ pub enum BinaryOp {
     Add,
     Sub,
     Mul,
+    /// División y resto sin signo. Entre cero (`x` en Verilog) dan lo que un divisor de restauración:
+    /// cociente todo a unos y resto igual al dividendo.
+    Div,
+    Rem,
+    /// En complemento a dos, truncando hacia cero: el resto lleva el signo del dividendo. Se calculan con
+    /// los valores absolutos, también entre cero.
+    DivS,
+    RemS,
     And,
     Or,
     Xor,

@@ -14,7 +14,8 @@
 //! las aritmético-lógicas y `MOV`, el sufijo `S` (`SUBS`, `ADDEQ`, `MOVSNE`...).
 //!
 //! En ambos: etiquetas `nombre:`, `.word v, v...`, números en decimal, `0x` o `0b`, y como destino de
-//! salto una etiqueta o una dirección absoluta en bytes.
+//! salto una etiqueta, `.` (la propia instrucción) o una dirección absoluta en bytes. `.text` y `.globl`/`.global` se aceptan y se
+//! ignoran: solo hay una sección de código.
 
 use crate::board::{closest, quote};
 use crate::error::{DResult, Diagnostic, Loc, Stage};
@@ -159,6 +160,11 @@ impl<'a, 't> Operand<'a, 't> {
             [Token { tok: Tok::BadNum(t), .. }] => {
                 Err(self.err("ASM_SYNTAX", format!("número no válido: '{}'", quote(t))))
             }
+            [Token { tok: Tok::Word(w), .. }] => {
+                let msg =
+                    format!("se esperaba un número y no '{}' (las etiquetas solo son destinos de salto)", quote(w));
+                Err(self.err("ASM_SYNTAX", msg))
+            }
             _ => Err(self.err("ASM_SYNTAX", "se esperaba un número")),
         }
     }
@@ -189,12 +195,38 @@ struct Enc<'a, 't> {
     labels: &'t BTreeMap<String, u32>,
 }
 
+const ARM_SHIFTS: [&str; 4] = ["LSL", "LSR", "ASR", "ROR"];
+const MISSING_COMMA: &str = "falta una coma antes de este operando";
+
+/// Dos operandos seguidos sin nada en medio: falta una coma, o el texto es un comentario mal marcado.
+fn check_separators(toks: &[Token], line: u32) -> R<()> {
+    let atom = |t: Tok| matches!(t, Tok::Word(_) | Tok::Num(_) | Tok::BadNum(_));
+    for (i, w) in toks.windows(2).enumerate() {
+        let (left, right) = (w[0].tok, w[1]);
+        let msg = match right.tok {
+            Tok::Punct('#') if atom(left) && matches!(toks.get(i + 2).map(|t| t.tok), Some(Tok::Word(_))) => {
+                "un comentario al final de la línea empieza por ';', '@' o '//'"
+            }
+            _ if matches!(left, Tok::Word(w) if ARM_SHIFTS.contains(&w.to_ascii_uppercase().as_str())) => {
+                "los operandos con desplazamiento (LSL #n) no están disponibles: usa instrucciones ADD"
+            }
+            Tok::Punct('#') if atom(left) => MISSING_COMMA,
+            Tok::Punct('[') if matches!(left, Tok::Word(_)) => MISSING_COMMA,
+            t if atom(left) && atom(t) => MISSING_COMMA,
+            _ => continue,
+        };
+        return Err(err("ASM_SYNTAX", line, right.col, msg));
+    }
+    Ok(())
+}
+
 /// Separa los operandos por las comas que no están entre corchetes o paréntesis.
 fn split_operands<'a, 't>(toks: &'t [Token<'a>], line: u32) -> R<Vec<Operand<'a, 't>>> {
     let mut out = Vec::new();
     if toks.is_empty() {
         return Ok(out);
     }
+    check_separators(toks, line)?;
     let mut depth = 0u32;
     let mut start = 0;
     for i in 0..=toks.len() {
@@ -223,9 +255,18 @@ impl<'a, 't> Enc<'a, 't> {
     fn operands<const N: usize>(&self, usage: &str) -> R<[Operand<'a, 't>; N]> {
         <[Operand; N]>::try_from(self.ops.as_slice()).map_err(|_| {
             let n = self.ops.len();
-            let msg = format!("'{}' lleva {N} operandos y se han escrito {n}; uso: {usage}", self.mnemonic);
+            let plural = if N == 1 { "" } else { "s" };
+            let msg = format!("'{}' lleva {N} operando{plural} y se han escrito {n}; uso: {usage}", self.mnemonic);
             err("ASM_OPERANDS", self.line, self.col, msg)
         })
+    }
+    /// Instrucción que no existe en el subconjunto: cómo hacer lo mismo o, si no se conoce, `list`.
+    fn unsupported(&self, hints: &[(&[&str], &str)], list: &str) -> Diagnostic {
+        let name = self.mnemonic.to_ascii_uppercase();
+        if let Some((_, hint)) = hints.iter().find(|(names, _)| names.contains(&name.as_str())) {
+            return self.unknown(&format!(": este procesador no la tiene; {hint}"));
+        }
+        self.unknown(&format!("; se admiten {list}"))
     }
     fn unknown(&self, extra: &str) -> Diagnostic {
         let msg = format!("instrucción desconocida '{}'{extra}", quote(self.mnemonic));
@@ -234,6 +275,9 @@ impl<'a, 't> Enc<'a, 't> {
     /// Dirección absoluta en bytes de una etiqueta o un número, siempre múltiplo de 4.
     fn target(&self, op: Operand<'a, 't>) -> R<u32> {
         if let Some(name) = op.word() {
+            if name == "." {
+                return Ok(self.addr);
+            }
             return self.labels.get(name).copied().ok_or_else(|| {
                 let hint = closest(name, self.labels.keys().map(String::as_str))
                     .map_or(String::new(), |c| format!("; ¿querías decir '{}'?", quote(c)));
@@ -278,6 +322,22 @@ const MIPS_REGS: [&str; 32] = [
     "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra",
 ];
 /// Instrucciones de tipo R: nombre y campo `funct`.
+const MIPS_OTHERS: [&str; 10] = ["nop", "addi", "li", "move", "lw", "sw", "beq", "bne", "b", "j"];
+/// Cómo expresar las instrucciones habituales que quedan fuera (en mayúsculas).
+const MIPS_HINTS: &[(&[&str], &str)] = &[
+    (&["ADDU"], "usa add"),
+    (&["ADDIU"], "usa addi"),
+    (&["SUBU"], "usa sub"),
+    (&["SUBI", "SUBIU"], "usa addi con el inmediato negativo"),
+    (&["MOV"], "usa move"),
+    (&["ORI", "ANDI", "XORI", "SLTI", "LUI"], "carga la constante con li en un registro y opera con él"),
+    (&["LA"], "usa li con la dirección de memoria"),
+    (&["SLL", "MUL", "MULT"], "suma repetidamente: add $t0, $t0, $t0 multiplica por 2"),
+    (&["BLT", "BGE", "BGT", "BLE"], "combina slt con bne o beq: slt $at, $t0, $t1 y bne $at, $zero, destino"),
+    (&["BEQZ", "BNEZ"], "compara con $zero mediante beq o bne"),
+    (&["JAL", "JR"], "no hay llamadas a subrutinas: usa j y beq/bne"),
+    (&["SYSCALL", "BREAK", "HALT"], "para terminar, salta siempre al mismo sitio: fin: j fin"),
+];
 const MIPS_R: [(&str, u32); 5] = [("add", 0x20), ("sub", 0x22), ("and", 0x24), ("or", 0x25), ("slt", 0x2A)];
 
 fn mips_reg(op: &Operand) -> R<u32> {
@@ -372,7 +432,7 @@ impl Enc<'_, '_> {
                 }
                 Ok(0x02 << 26 | t >> 2 & 0x03FF_FFFF)
             }
-            _ => Err(self.unknown("; se admiten add sub and or slt addi lw sw beq bne j nop, li, move y b")),
+            _ => Err(self.unsupported(MIPS_HINTS, "add sub and or slt addi lw sw beq bne j nop, li, move y b")),
         }
     }
 }
@@ -405,10 +465,25 @@ const ARM_REGS: [&str; 16] =
 /// Proceso de datos: nombre y `opcode`.
 const ARM_DP: [(&str, u32); 6] =
     [("AND", 0b0000), ("SUB", 0b0010), ("ADD", 0b0100), ("CMP", 0b1010), ("ORR", 0b1100), ("MOV", 0b1101)];
+const ARM_OTHERS: [&str; 4] = ["LDR", "STR", "NOP", "B"];
 const ARM_CONDS: [(&str, u32); 5] = [("EQ", 0), ("NE", 1), ("MI", 4), ("PL", 5), ("AL", 14)];
 /// Condiciones reales que dependen de los indicadores C y V, ausentes en el mini-ARM.
 const ARM_CONDS_CV: [&str; 12] = ["CS", "HS", "CC", "LO", "VS", "VC", "HI", "LS", "GE", "LT", "GT", "LE"];
+/// Lo mismo que `MIPS_HINTS`.
+const ARM_HINTS: &[(&[&str], &str)] = &[
+    (&["CMPS"], "CMP ya actualiza los indicadores"),
+    (&["MVN", "RSB"], "resta desde cero: MOV r1, #0 y SUB r0, r1, r0"),
+    (&["LSL", "MUL"], "suma repetidamente: ADD r0, r0, r0 multiplica por 2"),
+    (&["EOR"], "a EOR b es (a ORR b) - (a AND b)"),
+    (&["TST", "TEQ", "CMN"], "usa CMP, o ANDS sobre un registro libre"),
+    (&["LDRB", "STRB", "LDRH", "STRH"], "solo se accede a palabras completas con LDR y STR"),
+    (&["BL", "BLX"], "para llamar escribe MOV lr, pc y, justo después, B destino"),
+    (&["BX"], "para volver escribe MOV pc, lr"),
+    (&["PUSH", "POP", "STMFD", "LDMFD"], "guarda y recupera cada registro con STR y LDR"),
+    (&["SWI", "SVC", "HALT"], "para terminar, salta siempre al mismo sitio: fin: B fin"),
+];
 const ARM_AL: u32 = 14;
+const NO_LITERAL: &str = "'=constante' no está disponible; usa MOV y ADD para construir constantes";
 const ARM_NOP: u32 = 0x01A0_0000;
 
 fn arm_reg(op: &Operand) -> R<u32> {
@@ -449,9 +524,7 @@ fn arm_op2(op: &Operand) -> R<u32> {
         Some(Tok::Num(_) | Tok::BadNum(_) | Tok::Punct('-' | '+')) => {
             Err(op.err("ASM_SYNTAX", "los inmediatos se escriben con '#', p. ej. #10"))
         }
-        Some(Tok::Punct('=')) => {
-            Err(op.err("ASM_SYNTAX", "'=constante' no está disponible; usa MOV y ADD para construir constantes"))
-        }
+        Some(Tok::Punct('=')) => Err(op.err("ASM_SYNTAX", NO_LITERAL)),
         _ => arm_reg(op),
     }
 }
@@ -476,7 +549,7 @@ fn arm_suffix(rest: &str, allow_s: bool) -> Option<(bool, u32)> {
 impl Enc<'_, '_> {
     fn arm(&self) -> R<u32> {
         let m = self.mnemonic.to_ascii_uppercase();
-        let bases = ARM_DP.iter().map(|d| d.0).chain(["LDR", "STR", "NOP", "B"]);
+        let bases = ARM_DP.iter().map(|d| d.0).chain(ARM_OTHERS);
         for base in bases {
             let Some(rest) = m.strip_prefix(base) else { continue };
             let is_dp = ARM_DP.iter().any(|d| d.0 == base);
@@ -489,7 +562,8 @@ impl Enc<'_, '_> {
                 )));
             }
         }
-        Err(self.unknown("; se admiten ADD SUB AND ORR MOV CMP LDR STR B NOP con S y condiciones EQ NE MI PL"))
+        let list = "ADD SUB AND ORR MOV CMP LDR STR B NOP con S y condiciones EQ NE MI PL";
+        Err(self.unsupported(ARM_HINTS, list))
     }
 
     /// Todo salvo el campo de condición.
@@ -523,6 +597,9 @@ impl Enc<'_, '_> {
                 let rd = arm_reg(&rd)?;
                 let shape =
                     || mem.err("ASM_SYNTAX", "se esperaba [rn] o [rn, #desplazamiento], sin '!' ni registro índice");
+                if matches!(mem.toks.first(), Some(Token { tok: Tok::Punct('='), .. })) {
+                    return Err(mem.err("ASM_SYNTAX", NO_LITERAL));
+                }
                 let [Token { tok: Tok::Punct('['), .. }, inner @ .., Token { tok: Tok::Punct(']'), .. }] = mem.toks
                 else {
                     return Err(shape());
@@ -645,7 +722,24 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
         }
         toks.drain(..skip);
         let Some(first) = toks.first() else { continue };
-        let is_data = matches!(first.tok, Tok::Word(w) if w.eq_ignore_ascii_case(".word"));
+        let is_directive =
+            |names: &[&str]| matches!(first.tok, Tok::Word(w) if names.contains(&w.to_ascii_lowercase().as_str()));
+        if is_directive(&[".text", ".globl", ".global"]) {
+            continue;
+        }
+        if let (Isa::Mips, Some(t)) = (isa, toks.iter().find(|t| t.tok == Tok::Punct(';'))) {
+            let msg = "sobra ';': las líneas no se terminan con él y los comentarios empiezan por '#'";
+            diags.push(err("ASM_SYNTAX", line, t.col, msg));
+            continue;
+        }
+        if let (Isa::Mips, Some(Tok::Punct(','))) = (isa, toks.last().map(|t| t.tok)) {
+            if let Some(at) = text.find('#') {
+                let msg = "los inmediatos se escriben sin '#', que en MIPS inicia un comentario";
+                diags.push(err("ASM_SYNTAX", line, text[..at].chars().count() as u32 + 1, msg));
+                continue;
+            }
+        }
+        let is_data = is_directive(&[".word"]);
         let commas = toks.iter().filter(|t| t.tok == Tok::Punct(',')).count();
         let size = if is_data { commas + 1 } else { 1 };
         if count + size > max_words {
@@ -680,6 +774,19 @@ pub fn assemble(isa: Isa, src: &str, max_words: usize) -> DResult<Program> {
     Ok(prog)
 }
 
+fn is_mnemonic(isa: Isa, word: &str) -> bool {
+    match isa {
+        Isa::Mips => {
+            let w = word.to_ascii_lowercase();
+            MIPS_OTHERS.contains(&w.as_str()) || MIPS_R.iter().any(|r| r.0 == w)
+        }
+        Isa::Arm => {
+            let w = word.to_ascii_uppercase();
+            ARM_OTHERS.contains(&w.as_str()) || ARM_DP.iter().any(|d| d.0 == w)
+        }
+    }
+}
+
 fn encode_stmt(isa: Isa, st: &Stmt, labels: &BTreeMap<String, u32>) -> R<Vec<u32>> {
     let (mnemonic, col, rest) = match st.toks.as_slice() {
         [Token { tok: Tok::Word(m), col }, rest @ ..] => (*m, *col, rest),
@@ -688,6 +795,13 @@ fn encode_stmt(isa: Isa, st: &Stmt, labels: &BTreeMap<String, u32>) -> R<Vec<u32
             return Err(err("ASM_SYNTAX", st.line, col, "se esperaba una instrucción o una etiqueta"));
         }
     };
+    if let Some(Token { tok: Tok::Word(next), .. }) = rest.first() {
+        // `bucle addi $t0, ...`; pero `beq add, ...` puede saltar a una etiqueta con ese nombre.
+        if !is_mnemonic(isa, mnemonic) && !mnemonic.starts_with('.') && is_mnemonic(isa, next) && rest.len() > 1 {
+            let msg = format!("falta ':' detrás de la etiqueta '{}'", quote(mnemonic));
+            return Err(err("ASM_SYNTAX", st.line, col, msg));
+        }
+    }
     let ops = split_operands(rest, st.line)?;
     if mnemonic.eq_ignore_ascii_case(".word") {
         if ops.is_empty() {
@@ -696,7 +810,8 @@ fn encode_stmt(isa: Isa, st: &Stmt, labels: &BTreeMap<String, u32>) -> R<Vec<u32
         return ops.iter().map(|o| o.ranged(i32::MIN as i128, u32::MAX as i128, "; son 32 bits")).collect();
     }
     if mnemonic.starts_with('.') {
-        let msg = format!("directiva desconocida '{}'; solo existe .word", quote(mnemonic));
+        let msg = format!("directiva desconocida '{}': no hay secciones de datos (la memoria de datos se rellena desde el programa); \
+             solo existe .word", quote(mnemonic));
         return Err(err("ASM_UNKNOWN_MNEMONIC", st.line, col, msg));
     }
     let enc = Enc { mnemonic, col, line: st.line, addr: st.addr, ops, labels };
@@ -888,6 +1003,36 @@ mod tests {
         assert!(e[0].message.contains("indicadores C o V"));
         let e = assemble(Mips, "bucle: j bucel", 4).unwrap_err();
         assert!(e[0].message.contains("¿querías decir 'bucle'?"));
+    }
+
+    #[test]
+    fn student_mistakes_get_specific_advice() {
+        let cases = [
+            (Mips, "add $t0 $t1, $t2", "1:9", "falta una coma"),
+            (Mips, "add $t0, $t1, $t2;", "1:18", "sobra ';'"),
+            (Mips, "addi $t0, $zero, #5", "1:18", "sin '#'"),
+            (Mips, "addiu $t0, $t0, 1", "1:1", "usa addi"),
+            (Mips, "blt $t0, $t1, 0", "1:1", "slt"),
+            (Mips, "loop addi $t0, $t0, 1", "1:1", "falta ':'"),
+            (Mips, "lw $t0, v($zero)\nv: nop", "1:9", "no 'v'"),
+            (Mips, "lw $t0, 4[$sp]", "1:9", "8($t0)"),
+            (Mips, "j a b", "1:5", "falta una coma"),
+            (Arm, "MOV r0 #1", "1:8", "falta una coma"),
+            (Arm, "LDR r0 [r1]", "1:8", "falta una coma"),
+            (Arm, "MOV r0, #1 # uno", "1:12", "';'"),
+            (Arm, "ADD r0, r1, r2, LSL #2", "1:21", "desplazamiento"),
+            (Arm, "LDR r0, =1000", "1:9", "=constante"),
+            (Arm, "BL f\nf: NOP", "1:1", "MOV lr, pc"),
+            (Arm, "B", "1:1", "lleva 1 operando y"),
+        ];
+        for (isa, src, pos, text) in cases {
+            let e = assemble(isa, src, 9).unwrap_err();
+            assert_eq!(format!("{}:{}", e[0].line.unwrap(), e[0].col.unwrap()), pos, "{src}: {}", e[0]);
+            assert!(e.len() == 1 && e[0].message.contains(text), "{src}: {}", e[0]);
+        }
+        let p = assemble(Mips, ".text\n.globl main\nmain: nop\nj .", 9).unwrap();
+        assert_eq!((p.words, p.labels["main"]), (vec![0, 0x0800_0001], 0));
+        assert_eq!(assemble(Arm, ".global x\nx: NOP\nB .", 9).unwrap().words[1], 0xEAFF_FFFE);
     }
 
     #[test]

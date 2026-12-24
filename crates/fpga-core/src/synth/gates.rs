@@ -296,6 +296,44 @@ impl Gates {
         Ok(acc)
     }
 
+    /// `(cociente, resto)` con un divisor de restauración: una resta y un multiplexor por bit.
+    pub fn divide(&mut self, a: &[Lit], b: &[Lit], signed: bool) -> Result<(Vec<Lit>, Vec<Lit>), Stop> {
+        let sign = |v: &[Lit]| v.last().copied().filter(|_| signed).unwrap_or(Lit::FALSE);
+        let (na, nb) = (sign(a), sign(b));
+        let (a, b) = (self.negate_if(na, a), self.negate_if(nb, b));
+        // Un divisor constante acota el resto: cada resta solo necesita un bit más que él.
+        let limit = match const_u64(&b) {
+            Some(d @ 1..) => (64 - (d - 1).leading_zeros()) as usize,
+            _ => a.len(),
+        };
+        let mut quotient = vec![Lit::FALSE; a.len()];
+        let mut rem: Vec<Lit> = Vec::new();
+        for (i, &bit) in a.iter().enumerate().rev() {
+            rem.insert(0, bit);
+            // El resto parcial tiene menos bits que `b` al principio: los que sobran de `b` deben ser 0.
+            let (low, high) = b.split_at(rem.len());
+            let (diff, no_borrow) = self.ripple(&rem, &inverted(low), Lit::TRUE);
+            let too_big = self.or_many(high);
+            let fits = self.and(no_borrow, !too_big);
+            rem = self.mux_vec(fits, &diff, &rem);
+            rem.truncate(limit);
+            quotient[i] = fits;
+            self.check()?;
+        }
+        rem.resize(a.len(), Lit::FALSE);
+        let flip = self.xor(na, nb);
+        Ok((self.negate_if(flip, &quotient), self.negate_if(na, &rem)))
+    }
+    fn negate_if(&mut self, c: Lit, v: &[Lit]) -> Vec<Lit> {
+        if c == Lit::FALSE {
+            return v.to_vec();
+        }
+        let flipped: Vec<Lit> = v.iter().map(|&l| self.xor(l, c)).collect();
+        let mut one = vec![Lit::FALSE; v.len()];
+        one[0] = c;
+        self.ripple(&flipped, &one, Lit::FALSE).0
+    }
+
     // ---- Desplazamientos, selección y decodificación dinámicos ----
 
     /// `w` bits de `base` a partir de `amount`; lo que cae fuera vale `fill`.
@@ -390,11 +428,14 @@ impl Gates {
     /// Escritura de `v` a partir de `offset` en un vector de `n` bits: `(máscara, datos)` por bit.
     pub fn scatter(&mut self, offset: &[Lit], v: &[Lit], n: usize) -> (Vec<Lit>, Vec<Lit>) {
         let w = v.len().max(1);
-        let log = w.trailing_zeros() as usize;
-        if w.is_power_of_two() && offset.iter().take(log).all(|&l| l == Lit::FALSE) {
-            // Offset alineado: basta un decodificador de carriles, sin mover los datos.
-            let lanes = self.decode(offset.get(log..).unwrap_or(&[]), n.div_ceil(w));
-            return ((0..n).map(|j| lanes[j / w]).collect(), (0..n).map(|j| v[j % w]).collect());
+        let lane = w.next_power_of_two();
+        let (low, high) = offset.split_at((lane.trailing_zeros() as usize).min(offset.len()));
+        if let Some(first) = const_u64(low).map(|c| c as usize).filter(|c| c + w <= lane) {
+            // El dato cae siempre en el mismo sitio de su carril: basta decodificar el carril, sin moverlo.
+            let lanes = self.decode(high, n.div_ceil(lane));
+            let place = |j: usize| (j % lane).checked_sub(first).filter(|&i| i < w);
+            let mask = (0..n).map(|j| if place(j).is_some() { lanes[j / lane] } else { Lit::FALSE }).collect();
+            return (mask, (0..n).map(|j| place(j).map_or(Lit::FALSE, |i| v[i])).collect());
         }
         let mut shl = |v: Vec<Lit>| {
             let mut v = v;

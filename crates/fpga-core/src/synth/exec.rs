@@ -5,10 +5,11 @@
 //! tocados se mezclan con las demás ramas, sin copiar nunca el entorno completo.
 
 use super::gates::{reversed, Stop};
+use super::memregs::Reason;
 use super::select::{constant_cube, Class, Switch};
 use super::Lowerer;
 use crate::design::*;
-use crate::error::{Diagnostic, Loc, Stage};
+use crate::error::Loc;
 use crate::logic::{Lit, Node};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -78,7 +79,8 @@ struct Effects {
 pub(super) struct Isolated {
     /// Valor final de cada bit `(señal, bit)`.
     pub finals: HashMap<(SigId, u32), Lit>,
-    pub writes_memory: bool,
+    /// Memorias escritas.
+    pub memories: Vec<MemId>,
 }
 
 #[derive(Clone, Copy)]
@@ -285,6 +287,8 @@ impl Lowerer<'_> {
             Add => g.add(&a, &b, Lit::FALSE),
             Sub => g.sub(&a, &b),
             Mul => g.mul(&a, &b)?,
+            Div | DivS => g.divide(&a, &b, op == DivS)?.0,
+            Rem | RemS => g.divide(&a, &b, op == RemS)?.1,
             And => zip(&mut |x, y| g.and(x, y)),
             Or if a.len() == 1 => bit(g.or_cond(single(&a), single(&b))),
             Or => zip(&mut |x, y| g.or(x, y)),
@@ -428,7 +432,7 @@ impl Lowerer<'_> {
                 let any = self.g.or_many(&p.en);
                 let both = self.g.and(any, self.env.path.unwrap_or(Lit::TRUE));
                 if !self.g.is_unsat(both) {
-                    self.multi_write(mem, self.loc);
+                    self.unmappable.entry(mem).or_insert((Reason::ManyWrites, self.loc));
                     return;
                 }
             }
@@ -439,23 +443,6 @@ impl Lowerer<'_> {
         }
         self.env.set_mem(mem, new);
     }
-    pub(super) fn multi_write(&mut self, mem: MemId, loc: Loc) {
-        if self.bad_mems.insert(mem) {
-            let name = &self.d.memories[mem].name;
-            self.diags.push(Diagnostic::error(
-                Stage::Synth,
-                "MULTI_WRITE",
-                format!(
-                    "la memoria '{name}' se escribe en dos direcciones distintas en el mismo ciclo, pero un bloque \
-                     BRAM solo tiene un puerto de escritura. Usa un único `{name}[dir] <= dato;` por flanco \
-                     (multiplexando dirección y dato) y, para darle contenido inicial, un bloque `initial` en vez de \
-                     un bucle dentro del reset"
-                ),
-                loc,
-            ));
-        }
-    }
-
     /// `if … else if … else` se aplana en un único selector con prioridad.
     fn exec_if(&mut self, s: &Stmt) -> Result<(), Stop> {
         let (mut conds, mut bodies) = (Vec::new(), Vec::new());
@@ -643,7 +630,7 @@ impl Lowerer<'_> {
             }
         }
         let e = self.env.leave(f);
-        Ok(Isolated { finals: out, writes_memory: !e.mems.is_empty() })
+        Ok(Isolated { finals: out, memories: e.mems.into_keys().collect() })
     }
     /// Valor consolidado del bit `i` de la ranura y condición de «no asignado en ningún camino».
     pub(super) fn final_value(&mut self, s: &Slot, i: u32) -> (Lit, Lit) {
