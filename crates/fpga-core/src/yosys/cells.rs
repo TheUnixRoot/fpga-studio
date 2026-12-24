@@ -132,6 +132,34 @@ fn multiply(net: &mut LogicNet, a: &[Lit], b: &[Lit], width: usize, signed: bool
     add(net, &row(0), &row(1), Lit::FALSE).0
 }
 
+/// `v`, o `-v` si `c`.
+fn negate_if(net: &mut LogicNet, c: Lit, v: &[Lit]) -> Vec<Lit> {
+    let flipped: Vec<Lit> = v.iter().map(|&l| net.xor(l, c)).collect();
+    add(net, &flipped, &vec![Lit::FALSE; v.len()], c).0
+}
+
+/// `(cociente, resto)` truncando hacia cero, con divisor de restauración. Los operandos miden lo mismo.
+/// Entre cero (`x` en Verilog) sale lo mismo que en el front-end de Verilog.
+fn divide(net: &mut LogicNet, a: &[Lit], b: &[Lit], signed: bool) -> (Vec<Lit>, Vec<Lit>) {
+    let sign = |v: &[Lit]| v.last().copied().filter(|_| signed).unwrap_or(Lit::FALSE);
+    let (na, nb) = (sign(a), sign(b));
+    let (a, b) = (negate_if(net, na, a), negate_if(net, nb, b));
+    let mut quotient = vec![Lit::FALSE; a.len()];
+    let mut rem: Vec<Lit> = Vec::new();
+    for (i, &bit) in a.iter().enumerate().rev() {
+        rem.insert(0, bit);
+        // El resto parcial tiene menos bits que `b` al principio: los que sobran de `b` deben ser 0.
+        let (low, high) = b.split_at(rem.len());
+        let (diff, carry) = add(net, &rem, &invert(low), Lit::TRUE);
+        let too_big = net.or_many(high);
+        let fits = net.and(carry[carry.len() - 1], !too_big);
+        rem = mux_vec(net, fits, &diff, &rem);
+        quotient[i] = fits;
+    }
+    let flip = net.xor(na, nb);
+    (negate_if(net, flip, &quotient), negate_if(net, na, &rem))
+}
+
 /// Selecciona `words[sel]` (`words.len() == width << sel.len()`).
 pub(super) fn select(net: &mut LogicNet, words: &[Lit], sel: &[Lit]) -> Vec<Lit> {
     let mut v = words.to_vec();
@@ -420,10 +448,9 @@ impl<'c, 'a> Ctx<'c, 'a> {
         match op {
             "not" | "pos" | "buf" | "neg" | "reduce_and" | "reduce_or" | "reduce_xor" | "reduce_xnor"
             | "reduce_bool" | "logic_not" => self.unary(op)?,
-            "and" | "or" | "xor" | "xnor" | "add" | "sub" | "mul" | "eq" | "ne" | "eqx" | "nex" | "lt" | "le"
-            | "gt" | "ge" | "logic_and" | "logic_or" | "shl" | "sshl" | "shr" | "sshr" | "shift" | "shiftx" => {
-                self.binary(op)?
-            }
+            "and" | "or" | "xor" | "xnor" | "add" | "sub" | "mul" | "div" | "mod" | "eq" | "ne" | "eqx" | "nex"
+            | "lt" | "le" | "gt" | "ge" | "logic_and" | "logic_or" | "shl" | "sshl" | "shr" | "sshr" | "shift"
+            | "shiftx" => self.binary(op)?,
             "alu" => self.alu()?,
             "fa" | "lcu" => self.carry(op)?,
             "mux" | "pmux" | "bmux" | "demux" | "bwmux" => self.mux(op)?,
@@ -521,6 +548,7 @@ impl<'c, 'a> Ctx<'c, 'a> {
         let widest = a.len().max(b.len()).max(w);
         let per_bit = match op {
             "mul" => a.len().min(b.len()).min(w).saturating_mul(12),
+            "div" | "mod" => widest.saturating_mul(16),
             "shl" | "sshl" | "shr" | "sshr" | "shift" | "shiftx" => 200,
             _ => 12,
         };
@@ -546,6 +574,17 @@ impl<'c, 'a> Ctx<'c, 'a> {
             "mul" => {
                 let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
                 multiply(net, &a, &b, w, signed)
+            }
+            "div" | "mod" => {
+                let (x, y) = (extend(&a, widest, signed), extend(&b, widest, signed));
+                let (mut q, mut r) = divide(net, &x, &y, signed);
+                q.truncate(w);
+                r.truncate(w);
+                if op == "div" {
+                    q
+                } else {
+                    r
+                }
             }
             "shl" | "sshl" => shift(net, &extend(&a, w, a_signed), &b, true, Lit::FALSE),
             "shr" | "sshr" | "shift" | "shiftx" => {
