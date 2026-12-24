@@ -152,7 +152,7 @@ const EXAMPLES: [Example; 10] = [
         id: "10_mini_rv32i",
         title: "Procesador Mini-RV32I",
         description: "CPU monociclo con instrucciones RISC-V (RV32I) reales, 32 registros y llamadas a función con \
-                      JAL y JALR. Compara sus formatos de instrucción con los de MIPS.",
+                      JAL y JALR. Un SW en 0xF8 pinta un píxel en la pantalla VGA.",
         verilog: hdl!("10_mini_rv32i.v"),
         pcf: hdl!("10_mini_rv32i.pcf"),
         isa: Some(Isa::Rv32i),

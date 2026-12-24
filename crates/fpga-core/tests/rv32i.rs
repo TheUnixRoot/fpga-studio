@@ -36,10 +36,13 @@ struct Model {
     x: [u32; 32],
     dmem: Vec<u32>,
     led: u16,
+    /// Píxel presentado a la pantalla durante el ciclo siguiente.
+    pixel: Option<u32>,
 }
 
 impl Model {
     fn step(&mut self, imem: &[u32], sw: u16) {
+        self.pixel = None;
         let w = imem[self.pc as usize / 4];
         let field = |lsb: u32, bits: u32| w >> lsb & ((1 << bits) - 1);
         let (a, b, rd) = (self.x[field(15, 5) as usize], self.x[field(20, 5) as usize], field(7, 5));
@@ -64,6 +67,7 @@ impl Model {
                 match (is_io(addr), addr >> 2 & 3) {
                     (false, _) => self.dmem[addr as usize / 4 % 256] = b,
                     (true, 3) => self.led = b as u16,
+                    (true, 2) => self.pixel = Some(b & 0xFF_FFFF),
                     _ => {}
                 }
                 None
@@ -109,7 +113,7 @@ fn random_program(rng: &mut Rng) -> Vec<u32> {
         // Desplazamientos de salto pequeños y múltiplos de 4: hacia delante, salvo uno de cada cuatro.
         let skip = (rng.next() % 8 + 1) << 2;
         let branch = if rng.next() % 4 == 0 { 0xFE00_0080 } else { 0 } | (skip & 31) << 7 | (skip >> 5) << 25;
-        let io = rng.pick(&[0xF0u32, 0xF4, 0xFC, 0x3FC, 0x40]);
+        let io = rng.pick(&[0xF0u32, 0xF4, 0xF8, 0xFC, 0x3FC, 0x40]);
         let mem = if rng.next() % 2 == 0 { (io, 0) } else { (imm >> 20, rs1) };
         let w = match rng.next() % 14 {
             0 => rs2 << 20 | rs1 << 15 | rd << 7 | 0x33,
@@ -164,7 +168,7 @@ fn random_programs_match_the_reference_model() {
                     sim.step().expect("ciclo");
                 }
                 if rst {
-                    (model.pc, model.led) = (0, 0);
+                    (model.pc, model.led, model.pixel) = (0, 0, None);
                 } else {
                     model.step(&program, sw);
                 }
@@ -172,6 +176,11 @@ fn random_programs_match_the_reference_model() {
                 for port in ["led", "seg_val"] {
                     assert_eq!(rtl.output(port).map(|b| b.to_u64()), Some(model.led as u64), "{at}");
                     assert_eq!(gate.output(port), rtl.output(port), "{at}");
+                }
+                for sim in [&gate as &dyn Simulator, &rtl] {
+                    let out = |port: &str| sim.output(port).map_or(u32::MAX, |b| b.to_u64() as u32);
+                    let word = out("vga_y") << 18 | out("vga_x") << 12 | out("vga_rgb");
+                    assert_eq!((out("vga_we") == 1).then_some(word), model.pixel, "{at}");
                 }
             }
             for (name, want) in [("regs", &model.x[..]), ("dmem", &model.dmem)] {
