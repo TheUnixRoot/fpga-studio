@@ -1,0 +1,10 @@
+# ALU de 8 bits: operandos en los interruptores, operación en los botones
+set_io a[7:0] SW[7:0]
+set_io b[7:0] SW[15:8]
+
+set_io op[0] BTNC      # BTN[0], botón central
+set_io op[1] BTNU      # BTN[1], botón superior
+set_io op[2] BTND      # BTN[2], botón inferior
+
+set_io led[11:0] LED[11:0]
+set_io seg_val SEG_VAL[15:0]

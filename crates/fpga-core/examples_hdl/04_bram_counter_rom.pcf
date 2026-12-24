@@ -1,0 +1,6 @@
+# Contador que recorre una tabla en BRAM
+set_io clk CLK
+set_io rst RST
+set_io sw[3:0] SW[3:0]
+set_io led[15:0] LED[15:0]
+set_io seg_val[15:0] SEG_VAL[15:0]

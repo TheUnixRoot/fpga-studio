@@ -9,7 +9,7 @@
 
 use crate::error::Loc;
 use crate::netlist::PortDir;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Literal: nodo + polaridad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -277,7 +277,8 @@ pub struct LReg {
 pub struct LLatch {
     pub name: String,
     pub d: Lit,
-    /// Literal creado con [`LogicNet::input`].
+    /// Literal creado con [`LogicNet::input`]. Arranca siempre a 0: un latch con valor inicial 1 se
+    /// representa almacenando el complemento.
     pub q: Lit,
 }
 
@@ -437,15 +438,13 @@ impl Translator<'_> {
     }
     fn describe_loop(&self, stack: &[u32], back_to: u32) -> CombLoop {
         // Los nodos abiertos de la pila desde `back_to` forman el ciclo.
-        let start = stack.iter().position(|&n| n == back_to && self.state[n as usize] == 1).unwrap_or(0);
+        // Un nodo puede estar repetido más abajo como hermano pendiente: vale la última aparición.
+        let start = stack.iter().rposition(|&n| n == back_to).unwrap_or(0);
+        let mut seen = HashSet::new();
         let mut wires: Vec<(String, Loc)> = Vec::new();
         for &n in &stack[start..] {
-            if self.state[n as usize] == 1 {
-                if let Some(i) = self.old.wire_info.get(&n) {
-                    if !wires.contains(i) {
-                        wires.push(i.clone());
-                    }
-                }
+            if self.state[n as usize] == 1 && seen.insert(n) {
+                wires.extend(self.old.wire_info.get(&n).cloned());
             }
         }
         CombLoop { wires }
@@ -513,20 +512,27 @@ impl LogicDesign {
         let all_regs: Vec<String> = self.regs.iter().map(|r| r.name.clone()).collect();
         let all_mems: Vec<String> = self.mems.iter().map(|m| m.name.clone()).collect();
         let mut subst = HashMap::new();
-        let (mut cur, undriven) = self.pass(&subst)?;
-        // Cada pasada elimina al menos un registro o puerto; el tope evita patologías cuadráticas.
+        // Primera pasada con todo el diseño como raíz: también delata bucles en lógica sin usar.
+        let mut cur = self.pass(&subst, true)?.0;
+        let undriven = self.pass(&subst, false)?.1;
+        // Las constantes se propagan antes de podar para que los bits fijos de un registro (p. ej.
+        // `pc[1:0]`) se conozcan aunque nadie los lea. Los topes evitan patologías cuadráticas.
+        let mut work = 0;
         for _ in 0..24 {
             subst.clear();
             cur.find_redundant(&mut subst);
-            if subst.is_empty() {
+            work += cur.net.len();
+            if subst.is_empty() || work > 3_000_000 {
                 break;
             }
-            cur = cur.pass(&subst)?.0;
+            cur = cur.pass(&subst, true)?.0;
         }
+        subst.clear();
+        cur = cur.pass(&subst, false)?.0;
         let absorbed = cur.absorb_read_registers();
-        let live: std::collections::HashSet<&str> =
+        let live: HashSet<&str> =
             cur.regs.iter().map(|r| r.name.as_str()).chain(absorbed.iter().map(String::as_str)).collect();
-        let live_mems: std::collections::HashSet<&str> = cur.mems.iter().map(|m| m.name.as_str()).collect();
+        let live_mems: HashSet<&str> = cur.mems.iter().map(|m| m.name.as_str()).collect();
         let report = ResolveReport {
             undriven,
             removed_regs: all_regs.into_iter().filter(|n| !live.contains(n.as_str())).collect(),
@@ -552,8 +558,10 @@ impl LogicDesign {
         o
     }
 
+    /// Reconstruye el diseño aplicando sustituciones. Con `keep_all` conserva todos los registros,
+    /// latches y memorias; sin él, solo lo que alcanza alguna salida.
     #[allow(clippy::type_complexity)]
-    fn pass(&self, subst: &HashMap<u32, Lit>) -> Result<(LogicDesign, Vec<(String, Loc)>), CombLoop> {
+    fn pass(&self, subst: &HashMap<u32, Lit>, keep_all: bool) -> Result<(LogicDesign, Vec<(String, Loc)>), CombLoop> {
         let n = self.net.len();
         let mut t = Translator {
             old: &self.net,
@@ -572,6 +580,21 @@ impl LogicDesign {
                 t.translate(b)?;
             }
         }
+        if keep_all {
+            for n in 0..self.net.len() as u32 {
+                if matches!(self.net.node(n), Node::Wire(_)) {
+                    t.translate(Lit::new(n, false))?;
+                }
+            }
+            // Lo que se acaba de sustituir por otra fuente ya no existe.
+            let kept = |l: &Lit| !subst.contains_key(&l.node());
+            t.reached.extend((0..self.regs.len()).filter(|&i| kept(&self.regs[i].q)).map(Owner::Reg));
+            t.reached.extend((0..self.latches.len()).map(Owner::Latch));
+            for (mem, m) in self.mems.iter().enumerate() {
+                let ports = (0..m.reads.len()).filter(|&p| m.reads[p].data.iter().any(kept));
+                t.reached.extend(ports.map(|port| Owner::Mem { mem, port }));
+            }
+        }
         let mut reg_live = vec![false; self.regs.len()];
         let mut latch_live = vec![false; self.latches.len()];
         let mut read_live: Vec<Vec<bool>> = self.mems.iter().map(|m| vec![false; m.reads.len()]).collect();
@@ -585,6 +608,7 @@ impl LogicDesign {
                 Owner::Reg(i) => {
                     if !std::mem::replace(&mut reg_live[i], true) {
                         let r = &self.regs[i];
+                        t.translate(r.q)?;
                         t.translate(r.clk)?;
                         t.translate(r.d)?;
                         if let Some(x) = r.rst {
@@ -594,6 +618,7 @@ impl LogicDesign {
                 }
                 Owner::Latch(i) => {
                     if !std::mem::replace(&mut latch_live[i], true) {
+                        t.translate(self.latches[i].q)?;
                         t.translate(self.latches[i].d)?;
                     }
                 }

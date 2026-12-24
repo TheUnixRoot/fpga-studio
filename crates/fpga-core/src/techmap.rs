@@ -15,7 +15,7 @@ const MAX_CUTS: usize = 8;
 /// Retardo de una lectura asíncrona de BRAM en unidades de nivel LUT.
 const BRAM_LEVELS: f32 = 2.5;
 /// Cota de nodos AND: muy por encima de lo que cabe en el chip más grande.
-pub const MAX_AIG_NODES: usize = 200_000;
+pub const MAX_AIG_NODES: usize = 100_000;
 /// Capacidad de un bloque BRAM en bits.
 pub const BRAM_BITS: u32 = 8192;
 /// Puertos de lectura por bloque BRAM.

@@ -1,0 +1,7 @@
+# Semáforo con botón para peatones
+set_io clk CLK
+set_io rst RST
+set_io peaton BTNC
+
+set_io led[7:0] LED[7:0]
+set_io seg_val[15:0] SEG_VAL[15:0]

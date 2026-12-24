@@ -1,0 +1,5 @@
+# Sumadores en cascada: segmentado frente a no segmentado
+set_io clk CLK
+set_io sw[15:0] SW[15:0]
+set_io led[8:0] LED[8:0]
+set_io seg_val[15:0] SEG_VAL[15:0]

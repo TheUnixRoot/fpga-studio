@@ -1,0 +1,1841 @@
+@@0
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'hf0;
+reg signed [8:1] r1 = 8'h84;
+reg [15:0] r2 = 16'he7c8;
+reg signed [3:0] r3 = 4'hc;
+reg [0:7] r4 = 8'h37;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (p << q[0]); if ((p ? q : 8'shae)) f0 = (q ^ (- q)); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (p[q[1:0]] ^ q); f1 = (q ? (9'h1d9 << q[1:0]) : 9'h1ff) + t; end endfunction
+assign w0 = (& (a[4] && u[s[1:0] + 0 +: 2]));
+assign w1 = ((3'h3 > r2) < (r0 * (r4[s[1:0] + 0 +: 2] ? 8'hd1 : u[5:5])));
+always @* begin
+  c0 = (m[a[3:0]] + c);
+  c1 = (a[s[1:0] + 0 +: 1] * (a[7:4] * r4));
+  c2 = ((r0 + s) >> 2);
+  c0 = (c ^ (9'h3f - 8'sha));
+  c0 = (r3 != f0(4'h1, 9'h13e));
+  c0 = (^ c2);
+  casez (a[3:0])
+  4'b?0?1: begin
+    c0 = (~^ (m[s] ? m[s] : {s, $signed(c0)}));
+  end
+  endcase
+end
+always @(posedge clk or posedge rst) if (rst) begin r0 <= 3; r3 <= -1; end else begin
+    r1 <= 4'h6;
+    m[s][2:0] <= (c0 & m[s]);
+    r1 <= f0((9'h175 ^ 3'sh7), (a[s[1:0] + 0 +: 4] >>> c));
+    r4[1] <= ((m[s] ^ s) ? (8'sh41 >= w0[(s ^ 3'd5)]) : r3);
+    for (i1 = 0; i1 < 3; i1 = i1 + 2)
+      if (((4'h8 ~^ a[(s | 3'd3) + 0 -: 4]) ) != 0) r0[i1 + 0] <= (c2[4:6] <= w0);
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+54 51 1 92 0 0
+133 63 5 3 0 0
+152 14 0 185 1 0
+33 61 5 97 0 0
+161 24 5 252 1 0
+75 17 1 233 1 0
+53 14 7 137 0 0
+254 36 7 161 0 0
+173 45 3 56 1 0
+47 58 4 172 0 0
+162 42 5 98 0 0
+12 31 6 173 0 0
+94 9 1 211 1 1
+55 26 5 103 0 0
+252 37 6 185 0 0
+141 54 6 168 0 0
+169 11 4 24 0 0
+185 39 2 117 0 0
+154 25 6 51 0 0
+143 51 2 173 1 0
+225 56 0 152 1 0
+97 44 5 221 1 1
+124 16 6 145 1 0
+245 44 1 76 1 0
+70 51 1 10 0 0
+@out
+1e109cf9186e00a53c01001
+1e1fdcf918ee01653c01001
+1e1fdcf918ee02003d00001
+1e1f9cf918ee02003d00001
+1e1f9cf918ee00003c01001
+1e1f1cf918ee00003c01001
+1e1f1cf918ee00003d00001
+1e0e5cf918ee00003d00001
+1e0e5cf918ee00003d00001
+1e0e5cf918ee00003d00001
+1e0e5cf918ee01dc3c00001
+1e1f9cf918ee01dc3c00001
+1e1f9cf918ee02003d01001
+1e1f9cf918ee02003d01001
+1e1f9cf918ee02f93d00001
+1e1fdcf918ee02f93d00001
+1e1fdcf918ee00a63c00001
+1e1f9cf918ee00a63c00001
+1e1f9cf918ee02ee3d00001
+1e1fdcf918ee02ee3d00001
+1e1fdcf918ee02a63d00001
+1e1fdcf918ee02a63d00001
+1e1fdcf918ee02003d00001
+1e1fdcf918ee02003d00001
+007fdcf91eee02530101001
+007fdcf91eee02530101001
+007fdcf91eee03650201001
+00ffdcf91eee01650301001
+00ffdcf91eee00f90301001
+00ffdcf91eee00f90301001
+00ffdcf91eee01b80300001
+00ffdcf91eee01b80300001
+00ffdcf91eee02a60200001
+00ffdcf91eee02a60200001
+00ffdcf91eee00000201001
+00ff9cf91eee02000201001
+00ff9cf91eee00000301001
+00ff9cf91eee00000301001
+00ff9cf91eee03b80200001
+00ffdcf91eee03b80200001
+00ffdcf91eee00820100001
+00ee5cf91eee00820100001
+006e5cf91eee00000200001
+006e5cf91eee00000200001
+006e5cf91eee03410201001
+00ffdcf91eee01410301001
+00ffdcf91eee02000201001
+00ffdcf91eee02000201001
+00ffdcf91eee03dc0200001
+00ffdcf91eee03dc0200001
+@@1
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h22;
+reg signed [8:1] r1 = 8'he8;
+reg [15:0] r2 = 16'h3757;
+reg signed [3:0] r3 = 4'hf;
+reg [0:7] r4 = 8'hf0;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((q ? p : q) >> 2); if ((3'h2 * p)) f0 = ((p | q) == p); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (q & p); f1 = (p ^ p) + t; end endfunction
+assign w0 = ((s << 2) - {u, $signed(m[r0[4:1]])});
+assign w1 = ((a == r0) ? 3'sh6 : (! r4[s[1:0] + 0 +: 3]));
+always @* begin
+  c0 = (3'sh5 + (u[s] ? r1[7:2] : r4[s]));
+  c1 = (| u[s[1:0] + 0 +: 4]);
+  c2 = (u > (r4[(s | 3'd3) + 0 -: 2] ? r0[s] : a[(s ^ 3'd5)]));
+  c2 = ({c2, $signed(u[s[1:0] + 0 +: 1])} + (r1[(s + 1)] - m[r0[4:1]]));
+  for (i0 = 0; i0 < 8; i0 = i0 + 2)
+    if (((c <= f0(4'ha, r3)) ) != 0) c0[i0 + 0] = (^ r1[(s + 1)]);
+  c0[(s ^ 3'd5) +: 2] = ((& r4) > ((r0[4:4] & 3'sh5) << c));
+  c2 = (a & m[s]);
+end
+always @(posedge clk or posedge rst) if (rst) begin r0 <= 3; r3 <= -1; end else begin
+    m[s] <= ((r1 || m[a[3:0]]) ^ (b * m[r0[4:1]]));
+    m[a[3:0]][2:0] <= ((m[a[3:0]] & r1[4:1]) >= (m[a[3:0]] <= r3));
+    r0 <= f1(9'h64, (m[r0[4:1]] * s));
+    casez (s)
+    4'b?000, 4'b1?1?: begin
+      m[s][2:0] <= ((r0 & m[s]) > (m[r0[4:1]] && r3));
+    end
+    -3'sd2: begin
+      r3 <= (^ (9'h15e == c1));
+    end
+    4'b0?00, 4'b0?10: begin
+      r3 <= (8'shaf ~^ {r1[7:1], $signed(u)});
+    end
+    default: r2 <= f1(2'sh2, (r4 ^ c));
+    endcase
+    r4 <= (| ((b * w0) - a[s]));
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+114 22 1 67 1 1
+190 62 7 107 0 0
+13 43 3 113 1 0
+154 24 1 115 1 1
+191 47 1 120 0 0
+233 7 4 23 0 0
+30 0 4 35 1 1
+125 32 4 118 1 0
+157 20 0 46 1 0
+127 29 5 240 0 0
+117 21 2 236 0 0
+92 54 7 95 0 0
+114 14 5 143 1 0
+23 48 1 162 1 1
+242 18 3 147 0 1
+217 25 2 78 1 0
+29 51 7 62 1 0
+77 10 0 53 1 0
+116 47 3 23 0 0
+194 43 2 36 1 0
+100 7 5 245 1 0
+22 61 6 227 0 0
+119 16 2 254 0 0
+109 36 7 223 0 0
+87 21 6 144 1 1
+@out
+007d06eaffe0120112f2000
+007d06eaffe0120112f2000
+007d06eaffe0e201200a000
+009d00001e02e2011cfd001
+009d00001e0272010ced001
+009d00001e02720104ed001
+007d00001e02120112f2001
+007d00001e02120112f2001
+007d00001e02100112f2001
+001d00001e0210010fff001
+001d00001e020001290b001
+009d00000e02000120f1001
+007d00001e02020102c1001
+007d00001e02020102c1001
+007d00001e02020120c1001
+009d00000c02020161f1001
+009d00000c020a0105e1001
+001d00000c020a010997001
+001d00000c02a80146ab001
+009d00000c02a80164f5001
+009d00000c02500115e9001
+009d000018025001007e001
+009d00001802e2015c92001
+009d00001802e2011c92001
+009d000018027001608a001
+001d00001802700100ab001
+007d00001e020a0107b5001
+007d00001e020a0107b5001
+007d00001e027a0130bd001
+007d00001e027a0130bd001
+007d00001e020a0189b9001
+009d00001c020a019052001
+009d00001c0204011d66001
+001d00001c02040101b3001
+001d00001c020a014997001
+001d00001c020a0108e8001
+001d00001c027a0134f4001
+001d00001c027a0160f4001
+001d00001c02720182f0001
+001d00000802720100f0001
+001d00000802700104fc001
+001d00000802700120fc001
+001d00000802ca011200001
+001d00000600ca011000001
+001d00000600500101f0001
+001d00001c02500101f0001
+001d00001c02e2014104001
+001d00001c02e2016104001
+007d00001e020a0111c9001
+007d00001e020a0111c9001
+@@2
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'hd8;
+reg signed [8:1] r1 = 8'h45;
+reg [15:0] r2 = 16'ha54e;
+reg signed [3:0] r3 = 4'h9;
+reg [0:7] r4 = 8'h38;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function signed [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((3'sh3 ? q : 4'hc) ? (p ~^ 3'sh1) : {q, $signed(q)}); if ((3'sh3 ~^ q)) f0 = (p[q[1:0]] ? (p > 9'sh96) : (q << 2)); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (q >>> q[1:0]); f1 = (q - q) + t; end endfunction
+assign w0 = (! r1);
+assign w1 = (r4 * (a * 8'sh54));
+always @* begin
+  c0 = ((s & r0[s[1:0] + 0 +: 1]) ~^ m[s]);
+  c1 = ((m[r0[4:1]] + r3) + r1);
+  c2 = 8'h8c;
+  c0 = (~ (r4[0:6] | (| w0)));
+  c0[s] = ((| 9'sh90) * ((s >= a) - r1[(s + 1)]));
+  c0 = {m[s], $signed(c1)};
+  for (i0 = 0; i0 < 3; i0 = i0 + 2)
+    if ((((r2 ~^ 4'sh5) ~^ b) ) != 0) c2[i0 + 1] = {r1, $signed(3'h0)};
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    for (i1 = 0; i1 < 8; i1 = i1 + 2)
+      if ((((m[s] ? c2[(s + 1)] : c1) + (~& w0)) ) != 0) r1[i1 + 1] <= (c0 & c0[5]);
+    casez (s)
+    4'b1000: begin
+      {r4, r1} <= ((a + (c != 9'h2)) + (c + u));
+    end
+    -3'sd1: begin
+      r4 <= ((r3 || 8'sh74) >> s);
+    end
+    6'b001010: begin
+      r2 <= ((c1 - $signed({8'haf, 3'sh6})) > (~& (3'sh1 | m[s])));
+    end
+    default: m[s][2:0] <= (a[3:2] <= (r1 == r1));
+    endcase
+    for (i1 = 0; i1 < 3; i1 = i1 + 2)
+      if (((i1 - m[r0[4:1]]) ) != 0) r0[i1 + 0] <= (c2 >= m[s]);
+    {r4, r1} <= m[s];
+    r4[s -: 2] <= (s ^ m[a[3:0]]);
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+49 40 6 135 0 1
+59 28 0 218 1 1
+32 4 5 194 0 1
+248 54 0 86 1 1
+132 10 6 255 0 1
+101 62 6 157 1 1
+66 25 1 29 0 1
+82 62 4 226 1 1
+176 28 6 255 1 0
+65 46 0 207 0 1
+33 4 1 255 0 1
+41 47 5 38 1 1
+155 36 4 87 1 1
+137 14 0 106 0 1
+227 12 5 231 0 1
+116 6 7 250 1 1
+193 53 0 229 1 1
+201 45 2 254 0 1
+187 37 0 48 0 1
+156 13 7 199 0 1
+241 22 6 125 1 1
+134 44 2 94 1 1
+119 13 5 36 0 1
+129 30 0 201 0 1
+24 62 6 44 1 1
+@out
+1b08b7ddf271deef0c00460
+1b0a77ddf201fafd0c00000
+1b0a77ddf201fafd0c00000
+1ba0b7ddf20192c90c00000
+1ba0b7ddf20192c90c00000
+1b08d7ddf209e0f00c00a00
+1b08d7ddf209e0f00c00580
+1ba017ddf30188c40c01000
+1ba017ddf30188c40c01800
+1b0a37ddf20df6fb0c003e0
+1b0a37ddf20df6fb0c006d8
+1b0a37ddf20df6fb0c006d8
+1b0a37ddf20df6fb0c001f0
+1b0257ddf30178bc0c00400
+1b0257ddf30178bc0c00400
+1b0737ddf231c6e30c005c0
+1b0737ddf231c6e30c00a00
+1b0737ddf231c6e30c00a00
+1b0737ddf231c6e30c00fe0
+1ba017ddf30188c40c01a00
+1ba017ddf30188c40c01a00
+1b0237ddf20176bb0c00000
+1b0237ddf20176bb0c00000
+1b0837ddf219d6eb0c00170
+1b0837ddf219d6eb0c00250
+1b0737ddf201c6e30c00000
+1b0737ddf201c6e30c00000
+1ba037ddf2018ac50c00000
+1ba037ddf2018ac50c00000
+1b0817ddf209d4ea0c009f0
+1b0817ddf209d4ea0c00840
+1b0c17ddf206150a0c00230
+1b0c17ddf206150a0c00dfc
+1ba017ddf30188c40c01a00
+1ba017ddf30188c40c01a00
+1b03f7ddf20192c90c00000
+1b03f7ddf20192c90c00000
+1ba037ddf2018ac50c00000
+1ba037ddf2018ac50c00000
+1b0c37ddf204170b0c00660
+1b0c37ddf204170b0c00e28
+1b0a37ddf20df6fb0c00a78
+1b0a37ddf20df6fb0c007d0
+1b0317ddf2c184c20c00d00
+1b0317ddf2c184c20c00480
+1b0837ddf209d6eb0c00c30
+1b0837ddf209d6eb0c00950
+1ba017ddf30188c40c01a00
+1ba017ddf30188c40c01000
+1b0a37ddf20df6fb0c00f40
+@@3
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h4e;
+reg signed [8:1] r1 = 8'he5;
+reg [15:0] r2 = 16'h10d6;
+reg signed [3:0] r3 = 4'h1;
+reg [0:7] r4 = 8'hf9;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((3'h7 >> 2) && (| q)); if ((p[2:2] >> 2)) f0 = (q < 3'h0); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (q >> q[1:0]); f1 = (3'sh4 && q) + t; end endfunction
+assign w0 = r0;
+assign w1 = (m[a[3:0]] > r1[(s + 1)]);
+always @* begin
+  c0 = ((b & u[s]) && m[r0[4:1]]);
+  c1 = ((r2 ? w1 : m[s]) == r4[s]);
+  c2 = m[r0[4:1]];
+  if ((c ^ (3'sh4 <= c0[s]))) begin
+    c1 = (((r0 >> s) ? 8'ha9 : r0) ^ {c2, $signed(w0)});
+    c1 = (c & r4[3:4]);
+  end
+  c2[(6 + 1)] = (c2[2:6] | u);
+  c2[((s ^ 3'd5) + 1) +: 2] = (8'sh66 >>> c);
+  for (i0 = 0; i0 < 8; i0 = i0 + 1)
+    if (((m[a[3:0]] - r2) ) != 0) c0[i0 + 0] = (8'sh91 >> c);
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    case (r0[5:0])
+    -3'sd2, 6'b000100: begin
+      r4 <= (u != (w0 | (r3 & m[s])));
+    end
+    6'b110110: begin
+      m[a[3:0]] <= (! (r0 | m[s]));
+    end
+    6'b111100: begin
+      m[s][2:0] <= (m[s] >= m[a[3:0]]);
+    end
+    4'b0101, -3'sd2: begin
+      m[a[3:0]][2:0] <= ((c * c2[(s + 1)]) < m[r0[4:1]]);
+    end
+    default: r1 <= ((m[s] ? 9'ha6 : u[2:7]) ^ (c0[6:5] ~^ r4));
+    endcase
+    r2 <= (u[(s | 3'd3) + 0 -: 3] >= (9'h55 + u));
+    r0 <= (! (~^ u));
+    {r0, r1} <= ((c0[(s ^ 3'd5)] ? c0 : m[r0[4:1]]) == ((r4 - 9'she7) << 2));
+    r2 <= ((w1 ^ 3'h3) * ((c1 && 2'h3) && m[a[3:0]]));
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+70 38 1 28 0 1
+41 24 6 165 0 1
+60 25 3 40 1 1
+145 51 2 19 1 1
+121 46 1 126 0 1
+67 22 2 222 0 1
+139 5 3 170 0 1
+235 42 2 249 1 1
+202 33 5 253 1 1
+106 61 5 228 0 1
+75 42 4 211 0 1
+151 18 3 115 1 1
+130 53 4 178 0 1
+90 5 6 203 1 0
+76 34 3 223 1 1
+193 38 1 111 0 1
+158 7 6 71 0 1
+192 26 2 114 1 1
+163 7 4 249 0 1
+23 50 2 40 1 1
+221 39 3 21 0 1
+150 36 5 253 0 1
+27 14 7 79 1 0
+58 29 6 96 0 1
+3 24 0 193 0 1
+@out
+09dcb7dde3f3fe01684e001
+0000000043f3fe010b00001
+0000000043f3fe001700001
+0000000003f3fe001700001
+0000000003f200010700001
+0000000043f200010700001
+0000000043f200010700001
+0000000043f200010700001
+0000000043f3fe010b00001
+0000000043f3fe010b00001
+0000000043f3fe010700001
+0000000043f3fe010700001
+0000000043f3fe010600001
+0000000043f3fe010600001
+0000000043f200010700001
+0000000043f200010700001
+0000000043f20001c700001
+0000000043f20001c700001
+0000000043f3fe008700001
+0000000003f3fe008700001
+0000000003f3fe004700001
+0000000003f3fe004700001
+0000000003f200010700001
+0000000043f200010700001
+0000000043f3fe014700001
+0000000043f3fe014700001
+000017dde3f200011f00001
+000017dde3f200011f00001
+000017dde3f200010700001
+0000000043f200010700001
+0000000043f3fe010b00001
+0000000043f3fe010b00001
+0000000043f3fe001700001
+0000000003f3fe001700001
+0000000003f200010700001
+0000000043f200010700001
+0000000043f3fe014700001
+0000000043f3fe014700001
+0000000043f200010700001
+0000000043f200010700001
+0000000043f3fe010600001
+0000000043f3fe010600001
+0000000043f3fe008700001
+0000000003f3fe008700001
+000017dde3f200013700001
+000017dde3f200013700001
+000017dde3f3fe001700001
+0000000003f3fe001700001
+0000000003f3fe000500001
+0000000003f3fe000500001
+@@4
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'hd1;
+reg signed [8:1] r1 = 8'hfd;
+reg [15:0] r2 = 16'hcbc9;
+reg signed [3:0] r3 = 4'ha;
+reg [0:7] r4 = 8'he1;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (q + (p ~^ p)); if ((q > 8'shb8)) f0 = ((q >>> q[0]) * 2'h3); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (p[7] >>> 2); f1 = q + t; end endfunction
+assign w0 = ((^ u) & ((~^ 3'h0) & u));
+assign w1 = (b <= (4'sh4 * r4));
+always @* begin
+  c0 = ((r2 + 3'sh7) ? (r0[4] >> c) : (w1 + u[s]));
+  c1 = ((2'h2 ? r1 : r2) - r4);
+  c2 = ((r4 || 3'h3) & w1);
+  c1 = f0(r2, (~^ a));
+  c2 = ((4'sh1 + m[r0[4:1]]) ^ (w0 ^ r4[s[1:0] + 0 +: 4]));
+  c0 = (a[s] ^ (s >= s));
+  c2 = ((c > c0[(s ^ 3'd5)]) ^ r2);
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    case (a[3:0])
+    4'b1001: begin
+      for (i1 = 0; i1 < 8; i1 = i1 + 1)
+        if (((u & (r1 >>> s)) ) != 0) r1[i1 + 1] <= (c0 >> 2);
+    end
+    3'b111: begin
+      r4 <= (u - (w0 >>> s));
+    end
+    endcase
+    r4 <= (9'h14f * ((m[r0[4:1]] + w1) | (m[a[3:0]] <= w0)));
+    if ((m[s] - m[s])) begin
+      m[a[3:0]][2:0] <= (r1[(s + 1)] && w1);
+      if (((~& m[s]) + 9'sh60)) begin
+        for (i1 = 0; i1 < 8; i1 = i1 + 2)
+          if (((m[a[3:0]] + (& u)) ) != 0) r4[i1 + 0] <= r0;
+        r1 <= ((m[s] && r2) - (c2[(s | 3'd3) + 1 -: 4] < (r1[(s + 1)] | r4)));
+      end else begin
+        r4 <= {u, $signed(r2)};
+      end
+    end
+    r0[s] <= (u * a[s[1:0] + 0 +: 3]);
+    r3 <= ((c ~^ c0) * ((^ 4'sh5) - (9'shed ? r1 : a)));
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+222 33 2 213 0 1
+200 43 6 28 0 1
+32 57 2 234 1 1
+164 34 1 248 0 1
+72 50 1 52 1 1
+47 52 2 65 0 1
+154 52 1 61 0 1
+204 62 5 185 0 0
+252 61 7 70 0 1
+154 55 5 253 1 1
+223 6 6 40 1 1
+77 6 2 121 0 1
+97 52 0 65 0 1
+124 41 7 53 0 1
+132 22 3 9 0 1
+238 18 3 96 1 0
+77 48 7 179 0 0
+234 49 5 8 0 1
+211 28 1 190 0 0
+5 48 3 137 1 1
+251 1 3 64 1 0
+92 52 3 64 0 0
+155 19 3 234 1 1
+38 21 2 192 0 1
+205 19 1 104 0 1
+@out
+1a3fb7ddf5c20000ef01001
+1abfb7ddfbe40000ef01001
+1abfb7ddfbe401ffef00001
+12bfb7ddfbf001ffef00001
+12bfb7ddfbf003ffee00001
+123fb7ddfbf003ffee00001
+123fb7ddfbf003ffef00001
+123fb7ddf5e403ffef00001
+123fb7ddf5e40200ee00001
+123fb7ddfbe40200ee00001
+123fb7ddfbe401ffef00001
+12bfb7ddfbe401ffef00001
+12bfb7ddfbe40000ef01001
+12ffb7ddfbf00000ef01001
+12ffb7ddfbf00200ef01001
+12ffb7ddfbf00200ef01001
+12ffb7ddfbf00000ef00001
+02ffb7ddfbf60000ef00001
+02ffb7ddfbf60200ef01001
+06ffb7ddfbf60200ef01001
+06ffb7ddfbf601ffee00001
+06ffb7ddf5f601ffee00001
+06ffb7ddf5f60000ef01001
+06ffb7ddfbf60000ef01001
+06ffb7ddfbf601ffef00001
+06ffb7ddfbf601ffef00001
+06ffb7ddfbf603ffef00001
+16ffb7ddf5f603ffef00001
+16ffb7ddf5f60200ef00001
+16ffb7ddf5f60200ef00001
+16ffb7ddf5f60000ee00001
+16ffb7ddf5f60000ee00001
+16ffb7ddf5f60200ef01001
+16ffb7ddf5f60200ef01001
+16ffb7ddf5f601ffef00001
+12ffb7ddfbf601ffef00001
+12ffb7ddfbf601ffef00001
+12ffb7ddfbf601ffef00001
+12ffb7ddfbf60200ee01001
+12ffb7ddfbf60200ee01001
+12ffb7ddfbf601ffee00001
+12ffb7ddfbf601ffee00001
+12ffb7ddfbf60000ef00001
+12ffb7ddfbf60000ef00001
+12ffb7ddfbf601ffee00001
+12ffb7ddf5f601ffee00001
+12ffb7ddf5f601ffef00001
+127fb7ddfbf601ffef00001
+127fb7ddfbf603ffef00001
+123fb7ddf5ea03ffef00001
+@@5
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h37;
+reg signed [8:1] r1 = 8'h4b;
+reg [15:0] r2 = 16'ha183;
+reg signed [3:0] r3 = 4'he;
+reg [0:7] r4 = 8'h1a;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (8'sh45 ^ p); if ((| q)) f0 = ((q | 2'h0) != (q ? q : q)); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (4'h4 ^ q); f1 = (9'sh1af - (4'sh7 - p)) + t; end endfunction
+assign w0 = (f0((r4[s] ^ r3), f1(c, r2)) - (s << 2));
+assign w1 = (r2 ^ (r0 + r1));
+always @* begin
+  c0 = (a ? (r0[7:3] <= r1[s[1:0] + 1 +: 3]) : (c << 2));
+  c1 = ((r1[(s | 3'd3) + 1 -: 3] || 9'shd4) ? (a[s] < 4'hd) : w1);
+  c2 = r4[(s | 3'd3) + 0 -: 1];
+  casez (r0[5:0])
+  6'b110010, -3'sd1: begin
+    c0 = {r3, $signed(r4[(s | 3'd3) + 0 -: 4])};
+  end
+  -3'sd0: begin
+    c2 = {w0, $signed(a[(s ^ 3'd5)])};
+  end
+  4'b1100, 4'b011?: begin
+    for (i0 = 0; i0 < 3; i0 = i0 + 1)
+      if ((((m[a[3:0]] == a) | (r3 * r3)) ) != 0) c0[i0 + 0] = (r3 + m[r0[4:1]]);
+  end
+  4'b010?, -3'sd1: begin
+    c0[s +: 3] = ((r4[6:7] >= b) ~^ (b + r4));
+  end
+  endcase
+  c1 = ((r0[s[1:0] + 0 +: 1] <= c2[3:6]) - u[1:4]);
+  c0 = 9'h4a;
+  c1 = (b < (s < 3'sh1));
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    {r4, r0} <= $signed({(m[r0[4:1]] >= r2), 8'sh6});
+    for (i1 = 0; i1 < 8; i1 = i1 + 1)
+      if (((i1 ~^ r4[s]) ) != 0) r4[i1 + 0] <= (3'h4 || 8'h3c);
+    for (i1 = 0; i1 < 3; i1 = i1 + 1)
+      if (((c1 + c) ) != 0) r4[i1 + 0] <= (~ m[s]);
+    {r4, r1} <= ((c2 << c) ? (~& w1) : (- b));
+    r4 <= f0(r0, (m[a[3:0]] << s));
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+44 24 3 245 1 1
+41 59 2 171 1 1
+66 9 0 94 0 0
+116 40 6 219 0 1
+242 38 5 134 1 1
+201 42 2 217 1 1
+67 14 1 85 1 1
+198 4 6 0 0 1
+66 52 7 228 1 1
+194 28 3 124 1 1
+233 42 7 70 0 1
+203 63 3 12 0 1
+129 22 2 136 0 1
+18 10 3 21 0 1
+209 47 6 57 0 1
+128 7 0 25 0 1
+160 62 7 38 0 1
+5 52 4 148 0 1
+48 50 1 35 0 1
+247 50 0 126 1 0
+205 31 0 221 1 1
+0 17 0 173 0 1
+72 4 3 107 0 0
+146 61 1 40 1 0
+21 61 1 128 0 1
+@out
+06e977ddfc34940001f4e6d
+00c037ddfc00940000f4ee8
+00c037ddfc00940000f8ee8
+00d8b7ddfc00940000f8e24
+00d8b7ddfc0094000000e24
+00d8b7ddfc0094000000e24
+00d8b7ddfc00940000e8e24
+00db17ddfc86940001e8e31
+00db17ddfc86940001ece31
+00c037ddfc86940001ecee8
+00c037ddfc86940000f8ee8
+00dad7ddfc00940000f8e33
+00dad7ddfc00940000fce33
+00de57ddfc00940000fce17
+00de57ddfc00940000e8e17
+00df97ddfc86940001e8fed
+00df97ddfc86940001e4fed
+00c037ddfc86940001e4ee8
+00c037ddfc86940000f4ee8
+00dc97ddfc00940000f4e05
+00dc97ddfc00940000e4e05
+00dad7ddfc86940001e4e33
+00dad7ddfc86940000f4e33
+00d837ddfc86940000f4e28
+00d837ddfc86940000f8e28
+00dd57ddfc00940000f8e1f
+00dd57ddfc00940000f4e1f
+00ded7ddfc00940000f4e13
+00ded7ddfc00940000e8e13
+00da37ddfc86940001e8e38
+00da37ddfc8694000000e38
+00df37ddfc0094000000e10
+00df37ddfc00940000e4e10
+00d857ddfc86940001e4e27
+00d857ddfc86940001f0e27
+00c037ddfc86940001f0ee8
+00c037ddfc86940000fcee8
+00d9d7ddfc00940000fce3b
+00d9d7ddfc0094000000e3b
+00d9d7ddfc0094000000e3b
+00d9d7ddfc0094000000e3b
+00dc37ddfc0094000000e08
+00dc37ddfc0094000000e08
+00ddf7ddfc0094000000e1a
+00ddf7ddfc00940000f4e1a
+00ddf7ddfc00940000f4e1a
+00ddf7ddfc00940000fce1a
+00ddf7ddfc00940000fce1a
+00ddf7ddfc00940000fce1a
+00d877ddfc00940000fce26
+@@6
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h10;
+reg signed [8:1] r1 = 8'hea;
+reg [15:0] r2 = 16'h4ea4;
+reg signed [3:0] r3 = 4'h5;
+reg [0:7] r4 = 8'h48;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function signed [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (^ p[6]); if ((8'shca + p)) f0 = ((q - q) ~^ q); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (p[1:0] ^ q); f1 = (! q) + t; end endfunction
+assign w0 = ((u[3] || m[r0[4:1]]) ? r0[s] : r4[(s | 3'd3) + 0 -: 1]);
+assign w1 = (r1[s[1:0] + 1 +: 1] ? (m[a[3:0]] - r3) : (c ? r0[s] : c));
+always @* begin
+  c0 = m[s];
+  c1 = ((u | a) < w0[s]);
+  c2 = f1(a, a[(s ^ 3'd5)]);
+  c1 = {s, $signed(c1)};
+  for (i0 = 0; i0 < 3; i0 = i0 + 2)
+    if (((c2[(7 + 1)] ? r3 : u[s]) ) != 0) c2[i0 + 1] = a;
+  c0 = (c | w1);
+  c1 = ((m[r0[4:1]] >>> c) & (a != m[r0[4:1]]));
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    r4 <= {c0, $signed(m[r0[4:1]])};
+    m[a[3:0]] <= (- (a[2] >>> c));
+    r2 <= f0(w0, ((c - c2) - (u ^ w0[(s | 3'd3) + 0 -: 2])));
+    r2 <= (3'sh3 * ((w0 - r1[((s ^ 3'd5) + 1)]) & (3'sh7 | w1)));
+    if ((^ c)) begin
+      if ((m[s] && c0[s[1:0] + 0 +: 1])) begin
+        m[a[3:0]] <= m[a[3:0]];
+        r3 <= f0((m[r0[4:1]] == 2'sh1), (c0 | 3'sh3));
+      end else begin
+        casez ({r4, $signed(m[r0[4:1]])})
+        6'b010011: begin
+          r2 <= (9'sh1b2 | m[a[3:0]]);
+        end
+        3'b0?0, 3'b001: begin
+          m[s] <= (m[s] || u[s[1:0] + 0 +: 3]);
+        end
+        -3'sd2: begin
+          r4 <= r1;
+        end
+        endcase
+      end
+      r0[(s ^ 3'd5)] <= (m[s] - (c0[6] << c));
+    end
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+165 55 7 85 0 1
+223 21 3 118 0 1
+90 58 2 111 0 1
+230 53 0 194 1 1
+49 51 7 119 1 1
+249 30 1 155 1 1
+50 19 5 210 1 1
+243 27 0 133 0 0
+197 6 7 214 1 1
+62 23 3 118 1 1
+42 32 7 144 0 1
+98 31 7 28 0 1
+46 3 5 151 0 0
+109 31 2 170 1 1
+5 23 2 31 0 1
+221 24 0 21 0 1
+0 58 5 9 0 1
+252 51 2 168 1 0
+223 61 4 89 1 1
+169 29 3 109 0 1
+199 43 7 236 0 1
+64 32 7 15 1 1
+71 29 5 184 0 1
+193 42 0 198 1 0
+152 20 2 17 0 1
+@out
+021d57ddea908201a000041
+021d40000adbf401a0000fa
+021d40000adb8601a2000c3
+021d404aaadbf401a2000fa
+021d404aaada00010300000
+021d4002aada00010300000
+021d4002aada02000300000
+061d4002b8da02000300000
+061d4002b8da0e00a200006
+061d400018dbea00a200ff4
+061d400018dade00000006e
+041d400018dbea000000ff4
+041d400018da26000301013
+043d4000780a26000301013
+043d57ddf80a0001a201000
+043d57ddf80a0001a201000
+043d57ddf80be60000000f3
+043d4000180bea000000ff4
+043d4000180b5e0003000af
+043d4041a00b760003000bb
+043d4041a00a00010300000
+043d4000000a00010300000
+043d4000000a3e01030001f
+043d4000000a00010300000
+043d57dde00b760103010bb
+043d57dde00b760103010bb
+043d57dde00a0200a200000
+043d4002a00a0200a200000
+043d4002a00a00000200000
+043d4002a00a00000200000
+043d4002a00a00010201000
+043d4000000a00010201000
+043d4000000a0a010101005
+043d4000600a00000101000
+043d57dde00a02000100000
+043d57dde00a02000100000
+043d57dde00a0200a200000
+047d4002b8000200a200000
+047d4002b801e8000200ff4
+047d45fcb801e8000200ff4
+047d45fcb800a8000200054
+047d40001801e60002000f3
+047d40001801ea000100ff4
+04fd40001801ea000100ff4
+04fd40001801ea000201ff5
+04fd40007859e60002010f3
+04fd57ddf8580200a201001
+04fd57ddf8580200a201001
+04fd57ddf85800000101000
+04fd4000185800000101000
+@@7
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h64;
+reg signed [8:1] r1 = 8'haf;
+reg [15:0] r2 = 16'hd7c4;
+reg signed [3:0] r3 = 4'hf;
+reg [0:7] r4 = 8'hea;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((~^ q) != p[7:6]); if (q) f0 = (p[q[1:0]] && (p[(q[1:0] ^ 3'd5)] == q)); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (p << q[1:0]); f1 = (p ? p : p) + t; end endfunction
+assign w0 = (({a[s[1:0] + 0 +: 1], $signed(r1[(s | 3'd3) + 1 -: 4])} + a[7:2]) == (9'sh33 & b));
+assign w1 = $signed({(r0 + m[a[3:0]]), u});
+always @* begin
+  c0 = ((a == r3) && w1);
+  c1 = f0(m[r0[4:1]], (b ? m[r0[4:1]] : w1));
+  c2 = (r4[s] | (^ c));
+  c2[(s + 1)] = (& w0);
+  casez (s)
+  4'b1100, 4'b?1?0: begin
+    c0 = (m[r0[4:1]] ? u : (- r2));
+  end
+  -3'sd0: begin
+    c1 = ((r1 >>> s) >> 2);
+  end
+  default: c0 = ((3'sh3 ^ b) * (3'sh1 - r1[(s + 1)]));
+  endcase
+  if (((r2 | 2'h3) || 4'h5)) begin
+    c2 = ((f0(w0, r4) ~^ 9'sh188) > (m[s] ~^ w0));
+    c1 = (- (m[a[3:0]] & r4[s]));
+  end else begin
+    if (((m[a[3:0]] << c) | c2)) begin
+      for (i0 = 0; i0 < 3; i0 = i0 + 1)
+        if ((((a[6:5] | i0) > (w0 >> 2)) ) != 0) c0[i0 + 0] = (w0 ~^ c1);
+      casez ((b + c2[2:7]))
+      3'b101: begin
+        c2 = (((r1 * r4) | (r3 ^ c0)) - (2'sh3 >>> s));
+      end
+      default: c0 = $signed({(m[s] - m[a[3:0]]), w0[6]});
+      endcase
+    end
+  end
+  c2 = (~& (~ r3));
+end
+always @(posedge clk) begin
+    m[a[3:0]] <= (m[a[3:0]] - (c2[4:5] != u));
+    r2 <= (m[a[3:0]] + (m[s] | m[r0[4:1]]));
+    r2 <= {8'sh9f, $signed(8'shf9)};
+    m[a[3:0]][2:0] <= (8'sh4e >>> c);
+    m[a[3:0]][2:0] <= ((m[a[3:0]] * w1) + c1);
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+90 6 4 220 0 0
+180 48 5 94 1 0
+175 57 1 138 0 0
+169 11 0 254 0 1
+11 5 1 197 0 0
+55 13 1 94 1 1
+206 25 1 236 1 0
+140 44 2 181 0 0
+228 13 2 3 1 0
+178 11 2 152 1 0
+23 44 6 167 1 0
+156 29 6 163 0 0
+92 19 4 30 1 0
+51 48 0 184 0 0
+231 15 5 24 0 0
+233 59 2 118 0 0
+133 48 5 239 0 0
+142 60 3 253 0 1
+160 25 6 215 1 0
+69 31 4 205 0 0
+231 18 2 237 0 0
+128 55 1 233 0 0
+14 43 1 3 1 1
+0 8 6 193 0 0
+206 55 0 211 0 1
+@out
+0c95faf89fd5b9ff0100bdc
+0c95f3ff3fd5b9ff01007dc
+0c95f3ff3fd400000100d5e
+0c95f3ff3fd40000010025e
+0c95f3ff3fd400000100c8a
+0c95f3ff3fd40000010048a
+0c95f3ff3fd400000100efe
+0c95f3ff3fd4000001000fe
+0c95f3ff3fd4000001008c5
+0c95f3ff3fd4000001008c5
+0c95f3ff3fd40000010045e
+0c95f3ff3fd400000100c5e
+0c95f3ff3fd401ff0100fec
+0c95f3ff3fd401ff0100fec
+0c95f3ff3fd401ff01005b5
+0c95f3ff3fd4000001008b5
+0c95f3ff3fd400000100203
+0c95f3ff3fd400000100e03
+0c95f3ff3fd401ff0100398
+0c95f3ff3fd401ff0100398
+0c95f3ff3fd54e000100ca7
+0c95f3ff3fd54e0001004a7
+0c95f3ff3fd5460001008a3
+0c95f3ff3fd5460001008a3
+0c95f3ff3fd43c00010081e
+0c95f3ff3fd43c00010041e
+0c95f3ff3fd4000001000b8
+0c95f3ff3fd400000100cb8
+0c95f3ff3fd400000100418
+0c95f3ff3fd400000100c18
+0c95f3ff3fd400000100076
+0c95f3ff3fd400000100c76
+0c95f3ff3fd400000100aef
+0c95f3ff3fd4000001006ef
+0c95f3ff3fd400000100ffd
+0c95f3ff3fd4000001003fd
+0c95f3ff3fd5afff01009d7
+0c95f3ff3fd5ae0001006d7
+0c95f3ff3fd59a0001006cd
+0c95f3ff3fd59a0001006cd
+0c95f3ff3fd400000100ced
+0c95f3ff3fd4000001004ed
+0c95f3ff3fd4000001006e9
+0c95f3ff3fd4000001006e9
+0c95f3ff3fd401ff0100303
+0c95f3ff3fd400000100003
+0c95f3ff3fd5820001006c1
+0c95f3ff3fd5820001006c1
+0c95f3ff3fd4000001000d3
+0c95f3ff3fd4000001000d3
+@@8
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h3c;
+reg signed [8:1] r1 = 8'h1b;
+reg [15:0] r2 = 16'h7562;
+reg signed [3:0] r3 = 4'he;
+reg [0:7] r4 = 8'h6;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((| p[7:1]) != (~ 4'sh1)); if ((p[q[1:0]] + p)) f0 = (3'sh4 >>> 2); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (q ? p : p[(q[1:0] | 3'd3) + 0 -: 3]); f1 = {q, $signed(p)} + t; end endfunction
+assign w0 = ((m[r0[4:1]] != m[r0[4:1]]) | m[r0[4:1]]);
+assign w1 = ((& m[s]) + (r0 >> s));
+always @* begin
+  c0 = (| (b | m[r0[4:1]]));
+  c1 = ((m[s] - a) ~^ r0[s]);
+  c2 = ((8'h15 ~^ r4) ? r0 : (r2 || m[a[3:0]]));
+  c0 = (w0 - (r1[(s | 3'd3) + 1 -: 2] >>> 2));
+  for (i0 = 0; i0 < 3; i0 = i0 + 1)
+    if ((((r2 << s) >= 4'sh4) ) != 0) c2[i0 + 1] = (u >>> 2);
+  case (a[3:0])
+  -3'sd2: begin
+    c0[s] = (((m[s] || w1) || r3) ~^ (m[a[3:0]] & r1));
+  end
+  6'b100110, 6'b100010: begin
+    for (i0 = 0; i0 < 8; i0 = i0 + 1)
+      if (((m[s] ? m[r0[4:1]] : (& r0[4:2])) ) != 0) c0[i0 + 0] = $signed({c, r1});
+  end
+  endcase
+  c2[((s ^ 3'd5) + 1) +: 2] = (((! 8'sh56) >>> c) ? (c1 - (u[2:6] && w0[(s ^ 3'd5)])) : a);
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    r4 <= (b & m[s]);
+    for (i1 = 0; i1 < 8; i1 = i1 + 2)
+      if (((f1(a, i1) >>> 2) ) != 0) r4[i1 + 0] <= (! r3);
+    for (i1 = 0; i1 < 8; i1 = i1 + 2)
+      if (((r1[(s | 3'd3) + 1 -: 3] ? m[r0[4:1]] : (m[a[3:0]] | 4'he)) ) != 0) r1[i1 + 1] <= (r0[s] | w1);
+    m[s][2:0] <= ((w0 ~^ m[s]) ? a[s] : (b * r3));
+    casez ((2'h1 & c2))
+    3'b01?: begin
+      m[s] <= (r0[(s ^ 3'd5)] ~^ r0[7:3]);
+    end
+    endcase
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+166 27 1 199 1 1
+91 58 5 34 0 1
+5 45 6 221 1 1
+123 17 0 0 1 1
+149 12 0 70 1 1
+125 52 7 229 1 1
+24 9 3 177 0 1
+183 29 0 125 1 1
+26 45 1 174 1 1
+43 26 0 73 1 1
+107 35 2 233 1 1
+187 63 7 34 0 1
+34 18 1 194 1 1
+34 21 0 34 1 1
+26 48 0 239 0 0
+13 6 6 125 0 1
+206 53 0 100 1 1
+175 23 7 210 1 1
+246 35 2 93 0 1
+17 21 2 45 1 1
+165 44 4 210 1 0
+129 63 1 115 0 1
+76 26 6 176 0 1
+6 1 1 97 0 1
+92 35 2 195 1 0
+@out
+078377ddfc0d7693f8bb01e
+078157ddfc217694f8bb01e
+078157ddfc217615dcbb001
+078bf7ddfc01761bdcbb001
+078bf7ddfc0177b1ecbb000
+078157ddfc0377b4ecbb000
+078157ddfc0376751ebb03c
+078157ddfc0376791ebb03c
+078157ddfc037693fabb03c
+078157ddfc017693fabb03c
+078157ddfc01761cdcbb000
+078157ddfc01761cdcbb000
+078157ddfc0177ea1cbb007
+078bf7ddfc0177ef1cbb007
+078bf7ddfc0176b5febb03c
+078157ddfc0376b5febb03c
+078157ddfc037608f8bb01e
+078157ddfc037608f8bb01e
+078157ddfc0376291ebb03c
+078157ddfc0176291ebb03c
+078157ddfc01764a1dbb00f
+078bf7ddfc0376531dbb00f
+078bf7ddfc03765a3cbb000
+078157ddfc0176593cbb000
+078157ddfc01761018bb01e
+078157ddfc21761018bb01e
+078157ddfc2176201cbb03c
+078157ddfc0376211cbb03c
+078157ddfc037619fcbb03c
+078157ddfc037619fcbb03c
+078157ddfc0377bcecbb000
+078157ddfc0177bcecbb000
+078157ddfc0176cdfcbb03c
+078157ddfc0176cdfcbb03c
+078157ddfc01764d3cbb000
+078157ddfc03764d3cbb000
+078157ddfc0376dcfdbb00f
+078bf7ddfc0176ddfdbb00f
+078bf7ddfc0177f6fcbb00f
+078bf7ddfc2377f9fcbb00f
+078bf7ddfc23766a3cbb003
+078bf7ddfc23766a3cbb003
+078bf7ddfc23766f14bb01e
+078157ddfc23767014bb01e
+078157ddfc2377fb04bb000
+078157ddfc2177fa04bb000
+078157ddfc2177f518bb01e
+078157ddfc0177f418bb01e
+078157ddfc0176421cbb00f
+078157ddfc0176421cbb00f
+@@9
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h3;
+reg signed [8:1] r1 = 8'h64;
+reg [15:0] r2 = 16'h900e;
+reg signed [3:0] r3 = 4'h8;
+reg [0:7] r4 = 8'h5e;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = ((- 4'ha) << 2); if ((p >>> 2)) f0 = $signed({(p[(q[1:0] ^ 3'd5)] ? q : 2'h1), 9'hb4}); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (~ q); f1 = {q, $signed(9'sh1e3)} + t; end endfunction
+assign w0 = ($signed({r1, r1}) < r1[(s + 1)]);
+assign w1 = {r2, $signed(s)};
+always @* begin
+  c0 = (& (r2 * a));
+  c1 = (r4 != 8'h7a);
+  c2 = (w1 ^ (~& w1));
+  c0 = ((c2 | f1(c1, c0)) | (~^ r0[s[1:0] + 0 +: 4]));
+  if ((u >> 2)) begin
+    c0 = ((c2 ? r4 : u) ^ 2'h3);
+    c0[s] = (r4 && 4'h9);
+  end
+  {c0, c2} = (b & {r0[s[1:0] + 0 +: 2], $signed(s)});
+  casez (a[3:0])
+  -3'sd3, -3'sd2: begin
+    c0 = (b + 8'sh6d);
+  end
+  endcase
+end
+always @(posedge clk or posedge rst) if (rst) begin r0 <= 3; r3 <= -1; end else begin
+    casez (r0[5:0])
+    6'b0?001?: begin
+      if (2'h3) begin
+        m[a[3:0]] <= (r0[7:6] > 2'h2);
+        if ((2'h2 <= r3)) begin
+          m[s][2:0] <= (c << c);
+          r0[s -: 3] <= (s & (4'h7 ? c2 : m[r0[4:1]]));
+        end else begin
+          r1 <= ((2'sh0 > u) ^ ((w1 >> s) >>> c));
+        end
+      end else begin
+        for (i1 = 0; i1 < 3; i1 = i1 + 2)
+          if (((a & (- i1)) ) != 0) r0[i1 + 0] <= (r1 ~^ u);
+      end
+    end
+    default: r2 <= (((^ c0) >> s) >= $signed({(w0 & m[r0[4:1]]), m[s]}));
+    endcase
+    r1 <= (((2'sh1 && 9'h81) + (2'h2 > r2)) * r1[(s | 3'd3) + 1 -: 1]);
+    r0 <= ((c1 ^ 3'sh3) & r4);
+    r3 <= ((9'h71 * r1) != c2[1:4]);
+    r2 <= (b | u);
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+129 16 0 16 0 0
+90 27 1 79 0 0
+43 31 5 147 0 0
+236 61 0 42 1 0
+155 52 4 166 1 1
+162 6 3 144 0 0
+109 51 0 166 1 0
+225 30 0 58 1 0
+254 36 6 140 1 0
+141 50 3 115 0 0
+30 54 1 28 0 0
+159 24 1 113 1 0
+14 38 6 203 1 0
+80 50 3 18 0 0
+58 22 6 106 0 0
+187 30 4 52 0 0
+105 20 2 178 1 0
+239 48 5 13 1 1
+161 14 5 178 0 0
+226 26 7 23 1 0
+70 63 7 243 0 0
+188 59 1 183 0 0
+97 3 5 156 1 0
+13 27 1 44 1 0
+193 47 1 238 0 0
+@out
+006c9201d0bc00011000070
+0040000202bc00011000080
+0040000202bc00010900081
+0040000be0bc000109002f9
+0040000be0bc00010d002fd
+00400013e0bc00010d004fd
+00400013e0bc000110004f8
+00400007e2bc000110001f8
+00600007febc000114001fc
+00600007febc000114001fc
+00600007febc000102001fb
+00400012c0bc000102004b3
+00400012c0bcc00110004b0
+00400016e2bcc00110005b8
+00400016e2bc000110005b8
+00400007c2bc000110001f0
+00400007c2bca20104001f6
+0040001580bca2010400566
+0040001580bcbe010200563
+0040000e60bcbe01020039b
+0040000e60bcc6010000399
+00400007c0bcc60100001f1
+00400007c0bc000108001f1
+0040000f20bc000108003c9
+0040000f20bca60106003ce
+0040001de0bca601060077e
+0040001de0bc0001020077b
+0040000640bc00010200193
+0040000640bc00010600196
+0040000fc0bc000106003f6
+0040000fc0bc000114003f4
+00400007c2bc000114001f4
+00400007c2bc000100001f2
+00400016c0bc000100005b2
+00600016debc000100005b5
+00600016debc000100005b5
+00600016debc00010c005b5
+00400017c0bc00010c005f5
+00400017c0bc000102005f7
+00400003e0bc000102000ff
+00400003e0bc000107000ff
+0040001fe0bc000107007ff
+0040001fe0bc000109007f9
+00400017e0bc000109005f9
+00400017e0bc000101005fd
+00400013e0bc000101004fd
+00400013e0bd100109004f9
+00400007e0bd100109001f9
+00400007e0bc000109001f9
+0040001de0bc00010900779
+@@10
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h99;
+reg signed [8:1] r1 = 8'h1c;
+reg [15:0] r2 = 16'he430;
+reg signed [3:0] r3 = 4'h7;
+reg [0:7] r4 = 8'hd3;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (3'h0 ~^ q); if ((q ~^ 8'h77)) f0 = (4'hf <= p); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (q + 2'h1); f1 = ((8'h49 + q) + 8'hea) + t; end endfunction
+assign w0 = {c, $signed(4'sh3)};
+assign w1 = (r0[s] ~^ b);
+always @* begin
+  c0 = (8'sh40 - r1[(s + 1)]);
+  c1 = (^ (r2 * r1));
+  c2 = (| 9'sha3);
+  c0[7] = ((c2 != b) ~^ (3'h2 + u));
+  casez ((~& m[a[3:0]]))
+  6'b011001, 6'b01?1?0: begin
+    c0 = (((9'h167 ? 2'h3 : r0) <= r3) ~^ m[a[3:0]]);
+  end
+  3'b001: begin
+    case (s)
+    -3'sd2, 6'b110010: begin
+      for (i0 = 0; i0 < 3; i0 = i0 + 2)
+        if ((((m[a[3:0]] ~^ s) < r0) ) != 0) c0[i0 + 0] = (r3 ? b : w0[(s | 3'd3) + 0 -: 1]);
+    end
+    6'b000111: begin
+      for (i0 = 0; i0 < 8; i0 = i0 + 1)
+        if ((r2 ) != 0) c0[i0 + 0] = (r4[(s ^ 3'd5)] * w0);
+    end
+    endcase
+  end
+  endcase
+  for (i0 = 0; i0 < 8; i0 = i0 + 2)
+    if ((($signed({9'shce, c}) < (^ b)) ) != 0) c0[i0 + 0] = (r1 | 8'sh1f);
+  c0[7 +: 3] = (2'h3 ? c0[s[1:0] + 0 +: 4] : c0);
+end
+always @(posedge clk or posedge rst) if (rst) begin r0 <= 3; r3 <= -1; end else begin
+    m[s][2:0] <= {b, $signed(c0[4])};
+    r1[(s + 1)] <= ((r4 >>> c) * 2'sh1);
+    for (i1 = 0; i1 < 3; i1 = i1 + 1)
+      if (((c ^ (u[(s | 3'd3) + 0 -: 2] >> 2)) ) != 0) r0[i1 + 0] <= (c1 * s);
+    r1 <= (((2'h1 ? 9'h1b6 : r1) >> 2) < (s | (- r0)));
+    for (i1 = 0; i1 < 8; i1 = i1 + 2)
+      if (((m[a[3:0]] >>> 2) ) != 0) r4[i1 + 0] <= (! m[s]);
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+143 14 7 35 0 0
+238 11 0 197 1 0
+83 10 6 194 0 0
+178 60 2 108 0 0
+20 50 2 46 1 0
+81 55 7 149 0 0
+171 35 7 209 1 0
+35 55 1 79 1 0
+23 0 6 28 1 0
+138 35 3 161 0 0
+191 32 7 124 0 0
+165 23 5 244 1 0
+36 30 3 127 0 0
+69 41 2 98 1 0
+101 0 2 169 1 0
+2 9 1 199 0 0
+134 39 2 133 1 0
+41 18 2 214 0 0
+127 41 1 215 0 0
+139 8 0 170 1 0
+44 59 1 55 1 0
+151 57 5 201 1 0
+247 22 3 102 0 0
+149 49 0 251 0 0
+74 11 4 67 1 1
+@out
+13239c860fa600010103ff0
+13203c860ea200000103ff0
+13203c860ea37e000113ff5
+13003c860ea37e000113ff4
+13003c860ea280000103ff5
+13003c860ea280000103ff5
+13003c860ea280000103fc3
+13003c860ea280000103fc3
+13003c860ea280000113fcd
+13003c860ea280000113fcd
+13003c860ea200000103fc9
+13003c860ea200000103fc9
+13003c860ea200000113fdd
+13003c860ea200000113fdd
+13003c860ea280000113fc8
+13003c860ea280000113fc8
+13003c860ea280000113fff
+13003c860ea280000113fff
+13003c860ea280000103fdd
+13003c860ea280000103fdd
+13003c860ea200000103fde
+13003c860ea200000103fde
+13003c860ea280000113fe8
+13003c860ea280000113fe8
+13003c860ea280000103fe0
+13003c860ea280000103fe0
+13003c860ea280000113fd6
+13003c860ea280000113fd6
+13003c860ea280000113fff
+13003c860ea280000113fff
+13003c860ea280000103ff6
+13003c860ea280000103ff6
+13003c860ea280000113fd8
+13003c860ea280000113fd8
+13003c860ea280000103fed
+13003c860ea280000103fed
+13003c860ea280000103fd6
+13003c860ea280000103fd6
+13003c860ea37e000113ff7
+13003c860ea37e000113ff7
+13003c860ea280000113fc4
+13003c860ea280000113fc4
+13003c860ea280000113fc6
+13003c860ea280000113fc6
+13003c860ea280000103fe8
+13003c860ea280000103fe8
+13003c860ea37e000103fce
+13003c860ea37e000103fce
+00603c861ea280000113ff4
+00603c861ea280000113ff4
+@@11
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'hb0;
+reg signed [8:1] r1 = 8'h97;
+reg [15:0] r2 = 16'h89d8;
+reg signed [3:0] r3 = 4'h2;
+reg [0:7] r4 = 8'h2c;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = p; if ((2'h3 != q)) f0 = {q, $signed(p[q[1:0]])}; end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (4'shd ~^ 2'h1); f1 = ((p[(q[1:0] | 3'd3) + 0 -: 4] + p) * q) + t; end endfunction
+assign w0 = ((r0[s[1:0] + 0 +: 4] ~^ m[r0[4:1]]) - u[s[1:0] + 0 +: 2]);
+assign w1 = ($signed({r1, r4}) ~^ (m[r0[4:1]] * b));
+always @* begin
+  c0 = (c ~^ (m[a[3:0]] <= a));
+  c1 = (~^ r2);
+  c2 = ((a[6:4] ~^ b) ? s : (~ r2));
+  c2 = (~^ (m[s] >> 2));
+  c0[(s ^ 3'd5)] = a[s];
+  c2 = (| b);
+  c0[s] = (! c0);
+end
+always @(posedge clk) begin
+    casez (r0[5:0])
+    3'b?0?, 3'b101: begin
+      r1 <= ((r2 ? r4[s] : r4) + c);
+    end
+    endcase
+    r3 <= (a[6:1] | ((r4[s] ~^ m[a[3:0]]) * (3'sh6 <= r1[((s ^ 3'd5) + 1)])));
+    r3 <= ({m[a[3:0]], $signed(s)} | r3);
+    r2 <= (m[r0[4:1]] ^ r3);
+    if ((r0[(s | 3'd3) + 0 -: 1] ^ m[s])) begin
+      case ((9'sh1eb + a))
+      4'b1001: begin
+        if ((^ m[s])) begin
+          r3 <= 9'shb8;
+          r1 <= {3'h2, $signed(r4)};
+        end else begin
+          {r4, r2} <= ((~& r2) * f1(c1, 4'h4));
+        end
+      end
+      3'b100, 3'b101: begin
+        m[s] <= (c >> c);
+      end
+      -3'sd1, 4'b1101: begin
+        if (f1(m[a[3:0]], (r1[(4 + 1)] ^ w1))) begin
+          r0[s -: 3] <= (r2 << s);
+          m[s][2:0] <= (! (m[a[3:0]] ~^ m[s]));
+        end else begin
+          r2 <= (c2[s[1:0] + 1 +: 4] - c);
+        end
+      end
+      endcase
+      r3 <= (r2 - 3'h4);
+    end else begin
+      r3 <= b;
+    end
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+230 27 7 133 1 0
+149 17 3 248 0 0
+94 44 0 32 0 0
+227 1 3 185 1 0
+143 49 3 206 0 1
+175 34 5 1 0 0
+89 9 7 213 1 0
+238 34 3 210 0 0
+43 45 0 220 1 0
+94 12 2 106 1 0
+30 41 5 200 1 0
+147 10 5 8 0 0
+212 14 3 201 0 0
+47 60 1 10 1 0
+88 29 3 156 0 0
+85 56 6 74 1 0
+139 4 1 237 1 0
+99 17 1 247 1 0
+116 1 6 29 0 0
+92 8 6 110 1 0
+178 26 7 145 0 0
+251 5 1 60 0 0
+53 12 3 132 1 0
+23 13 2 203 1 0
+247 5 7 60 0 0
+@out
+1612f13b0458fe0001943ac
+1612e00de858fe0101943ac
+1612e00de8596c010191fee
+1612e00d36596c010191fee
+1612e00d3659bc010192a6f
+1612e00cca59bc010192a6f
+1612e00cca596e0101918be
+1612e00d04596e0001918be
+1612e00d0459ee000193c0e
+1612e00de859ee010193c0e
+1612e00de859be01019a6a9
+1612e00d3659be01019a6a9
+1612e00d3658f4010192b06
+1612e00cca58f4010192b06
+1612e00cca59ec0101926a9
+1612e00d0459ec0001926a9
+1612e00d0459fc00018fbfa
+1612e00de859fc01018fbfa
+1612e00de859f401019cdcf
+1612e00d3659f401019cdcf
+1612e00d3659bc0101989a6
+1605800cca59bc0101982a6
+1605800cca59bc01019a791
+1605800d0459bc00019a791
+1605800d04596c000193625
+1605800de8596c010193625
+1605800de859f801019aa5f
+1605800d3659f801019aa5f
+1605800d3659ee010191f8a
+1605800cca59ee010191f8a
+1605800cca597e01019e40b
+1605800d04597e00019e40b
+1605800d0459f8000197267
+1605800de859f8010197267
+1605800de859fa0101974ee
+1605800d3659fa0101974ee
+1605800d36597c01019d3be
+1605800cca597c01019d3be
+1605800cca597c01019c0bb
+1605800d04597c00019c0bb
+1605800d0458fc0001928c1
+1605800de858fc0101928c1
+1605800de859f80101991f2
+1605800d3659f80101991f2
+1605800d36596c0101946cf
+1605800cca596c0101946cf
+1605800cca59f401019e65a
+1605800d0459f400019e65a
+1605800d0458fc0001911f2
+1605800de858fc0101911f2
+@@12
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'hec;
+reg signed [8:1] r1 = 8'hc0;
+reg [15:0] r2 = 16'h461a;
+reg signed [3:0] r3 = 4'ha;
+reg [0:7] r4 = 8'hd2;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = (p[q[1:0]] ? q : q); if ((p & 2'sh2)) f0 = ($signed({q, 4'sha}) - (3'h6 >= p)); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (| p[4:2]); f1 = (q ~^ p) + t; end endfunction
+assign w0 = (& (3'h0 - r4[1:4]));
+assign w1 = (r3 * b);
+always @* begin
+  c0 = r3;
+  c1 = (& (s >> c));
+  c2 = m[r0[4:1]];
+  casez (r0[5:0])
+  -3'sd2, 3'b001: begin
+    {c0, c1} = (| (! (~^ m[s])));
+  end
+  4'b?1?0: begin
+    for (i0 = 0; i0 < 3; i0 = i0 + 1)
+      if ((((r0 ~^ m[s]) <= 3'sh4) ) != 0) c2[i0 + 1] = (w1 ^ 8'ha9);
+  end
+  endcase
+  c0 = ((r1 ? r0 : w0[(s | 3'd3) + 0 -: 4]) || (~^ m[s]));
+  c2 = ((r2 >>> s) ~^ r2);
+  c2 = s;
+end
+always @(negedge rst, posedge clk) begin if (!rst) r2 <= 16'hbeef; else begin
+    r3 <= ((r1 > r0) ^ (4'h0 | w0));
+    if ({9'sh5c, $signed(c0)}) begin
+      for (i1 = 0; i1 < 8; i1 = i1 + 2)
+        if (((c0[s] + {8'sh64, $signed(m[r0[4:1]])}) ) != 0) r4[i1 + 0] <= (c0 + a);
+      m[a[3:0]] <= ((- w1) + m[r0[4:1]]);
+    end
+    r2 <= (((m[a[3:0]] ? c0 : s) != (~& c1)) + w0[(s ^ 3'd5)]);
+    if ((9'shd5 ~^ (m[r0[4:1]] ~^ c2))) begin
+      r1[((s ^ 3'd5) + 1)] <= (^ (f0(4'hd, c1) < (c ^ w1)));
+      if ((m[a[3:0]] < {r0[(s | 3'd3) + 0 -: 2], $signed(u)})) begin
+        r3 <= ((~& (r4 * b)) * c1);
+        for (i1 = 0; i1 < 3; i1 = i1 + 1)
+          if ((($signed({r2, a[7]}) && (m[s] - m[r0[4:1]])) ) != 0) r1[i1 + 1] <= (s ~^ r1);
+      end
+    end else begin
+      r3 <= ((m[r0[4:1]] - b) + m[a[3:0]]);
+    end
+    m[s][2:0] <= ({9'h5b, $signed(m[r0[4:1]])} ~^ 2'sh2);
+end end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+230 35 6 52 0 1
+165 56 3 238 0 0
+204 22 1 204 1 1
+122 52 6 208 0 1
+231 43 5 31 0 1
+93 34 4 224 0 1
+173 7 4 25 0 1
+127 28 7 61 0 1
+118 40 1 157 1 1
+226 4 1 232 0 1
+37 34 6 51 0 1
+134 4 4 66 0 0
+249 61 4 141 0 1
+93 19 5 126 1 1
+15 28 7 222 0 1
+236 54 4 207 0 0
+183 9 2 180 1 1
+63 26 4 49 1 1
+76 39 3 147 0 1
+241 32 3 25 0 0
+159 33 0 142 0 1
+200 2 1 121 1 1
+248 8 2 114 0 1
+137 43 3 39 0 1
+113 33 1 76 1 0
+@out
+1d9817ddf5a4020006000ae
+1d99000001f402000600000
+1d9917dde1f402000300000
+1d9917dde1f402000300000
+1d9917dde1f402000100000
+1d99000001f402000100000
+1d99000001f402000600000
+1d98000001f402000600000
+1d98000001f402000500000
+1d98000000a002000500000
+1d98000000a002000400000
+1d98000000a002000400000
+1d98000000a002000400000
+1d98e00000a002000400000
+1d98e00000a002010700000
+1d98600002a00201070001c
+1d98600002a002000100fe8
+1d9a600001f402000100000
+1d9a600001f402000100000
+1d98e00001f402000100000
+1d98e00001f402000600000
+1d98e00000a002000600000
+1d98f7dde0a002000400000
+1d98f7dde0a002000400000
+1d98f7dde0a002000400000
+1d98000000a002000400000
+1d98000000a002000500000
+1d98000000a002000500000
+1d98000000a002010700000
+1d98000002a00201070001c
+1d9817dde2a002000400ff6
+1d9817dde2a002000400ff6
+1d9817dde2a002000200009
+1d88e00000a002000200000
+1d88e00000a002000400000
+1d88a00000a002000400000
+1d88a00000a002000300000
+1d80a00001f402000300000
+1d80b7dde1f402000300000
+1d80b7dde1f402000300000
+1d80b7dde1f402000000000
+1d80000000a002000000000
+1d80000000a000000100000
+1d80000020a000000100000
+1d80000020a002000200000
+1d80e00001f402000200000
+1d80e00001f402000300000
+1d80e00000a002000300000
+1d80f7dde0a002000100000
+1d80f7dde0a002000100000
+@@13
+module dut(input clk, rst, input [7:0] a, input signed [5:0] b, input [2:0] s, input [0:7] u, input  c, output [88:0] o);
+reg [7:0] r0 = 8'h2a;
+reg signed [8:1] r1 = 8'hff;
+reg [15:0] r2 = 16'h1a5c;
+reg signed [3:0] r3 = 4'h5;
+reg [0:7] r4 = 8'h9;
+reg [7:0] c0 = 0;
+reg signed [8:0] c1 = 0;
+reg [1:8] c2 = 0;
+wire [7:0] w0;
+wire signed [11:0] w1;
+reg [7:0] m [0:15]; integer i0, i1;
+initial for (i0 = 0; i0 < 16; i0 = i0 + 1) m[i0] = i0 * 13 + 5;
+function [8:0] f0(input signed [7:0] p, input [4:0] q); begin f0 = $signed({(q << q[0]), p[6:5]}); if ((q ^ q)) f0 = (q * q); end endfunction
+function [5:0] f1(input signed [7:0] p, input [4:0] q); reg [3:0] t; begin t = (p[(q[1:0] ^ 3'd5)] * p); f1 = ({q, $signed(p)} ^ q) + t; end endfunction
+assign w0 = ((- (c - m[r0[4:1]])) - a);
+assign w1 = f1((9'sh73 - 8'sh41), u[s]);
+always @* begin
+  c0 = (r0 ^ (~& 8'h2e));
+  c1 = (a - m[s]);
+  c2 = {4'shd, $signed(m[r0[4:1]])};
+  casez ((^ s))
+  6'b0?1100: begin
+    c0 = $signed({c2, 2'sh3});
+  end
+  3'b0?0, 3'b00?: begin
+    c0 = {r1[6:3], $signed(9'hd8)};
+  end
+  6'b10000?: begin
+    c1 = (c ~^ (r1[((s ^ 3'd5) + 1)] >= (c2 << s)));
+  end
+  6'b001010: begin
+    c2[(6 + 1) -: 3] = (((r3 | r4) ? (m[a[3:0]] & s) : c2) & {b, $signed(9'h81)});
+  end
+  default: c2 = (f1(c2, m[s]) - 9'h79);
+  endcase
+  c1 = ((8'h5a != (r4[0:1] * a)) || (m[r0[4:1]] << s));
+  if ((r1 & (m[a[3:0]] & r0))) begin
+    c0[s +: 2] = ((3'h5 + m[r0[4:1]]) ^ (4'hf ^ r0[2:2]));
+    c1 = ((2'h2 && w0[s]) ? 8'h5d : r3);
+  end
+  c0 = c2;
+end
+always @(posedge clk) begin
+    casez (s)
+    3'b111: begin
+      r1 <= ((m[a[3:0]] * c2[7:7]) < w0[s]);
+    end
+    6'b1?0001, 6'b00?00?: begin
+      m[s][2:0] <= (4'h6 >> s);
+    end
+    4'b0?10, 4'b1001: begin
+      r1 <= (f0((c2[(s + 1)] == c), w0[5]) * (r4 == (m[a[3:0]] << s)));
+    end
+    default: m[a[3:0]] <= (& (4'sha | 3'sh6));
+    endcase
+    {r4, r2} <= (r4[4] || m[a[3:0]]);
+    m[s][2:0] <= f0(b, a);
+    r3 <= ((w0[(s | 3'd3) + 0 -: 2] >> 2) == (m[r0[4:1]] - s));
+    for (i1 = 0; i1 < 3; i1 = i1 + 1)
+      if ((((r0[s] - r2) ~^ 3'sh5) ) != 0) r4[i1 + 0] <= (2'h3 < 9'sh17c);
+end
+assign o = {r0, r1, r2, r3, r4, c0, c1, c2, w0, w1};
+endmodule
+@stim
+73 14 2 204 0 0
+171 30 3 69 1 0
+137 19 6 154 1 0
+142 63 5 44 0 0
+131 60 3 104 0 0
+230 61 7 96 1 0
+80 11 7 47 1 0
+172 0 0 173 1 0
+216 25 0 7 0 1
+45 38 7 237 1 1
+30 36 4 14 0 0
+50 46 2 12 0 0
+45 16 2 244 1 0
+96 55 1 163 1 0
+221 16 6 236 1 0
+217 11 5 187 1 0
+186 21 0 138 0 0
+25 16 7 15 0 0
+164 34 6 243 1 0
+74 1 4 217 1 0
+11 55 6 6 0 0
+102 26 5 102 0 0
+55 0 1 166 0 0
+83 6 6 152 1 0
+172 50 2 16 0 0
+@out
+055fe34b8a128c5d46fd034
+0540000021c08c0146fd034
+0540000021c08c01469a034
+0540000021c08c01469a034
+0540000021c08c0146bc035
+0540000021c08c0146bc035
+0540000021c08c0146b8035
+0540000021c0860143b5035
+0540000021c0860143c0034
+0540000021c0860143c0034
+0540000021c08601435c034
+0540000021c08601435c034
+0540000021c0860143f2035
+0540000021c0860143f2035
+0540000021c086014396035
+0540000021c086014396035
+0540000021c08601436b034
+0540000021c08601436b034
+0540000021c086014315035
+0540000021c086014315035
+0540000021c086014325035
+0540000001c086014325035
+0540000001c086014311034
+0540000021c086014311034
+0540000021c086014315035
+0540000021c086014315035
+0540000021c0860143e2034
+0540000001c0860143e2034
+0540000001c086014365034
+0540000021c086014365034
+0540000021c086014369034
+0540000021c080014066034
+0540000021c080014086035
+0540000021c080014086035
+0540000021c080014027035
+0540000001c080014027035
+0540000001c08001409b035
+0540000021c08001409b035
+0540000021c0800140f5035
+0540000021c0800140f5035
+0540000021c080014035035
+0540000001c080014035035
+0540000001c0800140da035
+0540000021c0800140da035
+0540000021c080014009034
+0540000021c080014009034
+0540000021c0800140ec034
+0540000021c0800140ec034
+0540000021c080014094034
+0540000021c080014094034
