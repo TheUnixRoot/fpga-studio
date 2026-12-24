@@ -5,8 +5,8 @@ use fpga_core::workbench::Workbench;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Sesiones simultáneas; al superar el máximo se descarta la que lleva más tiempo sin usarse.
-pub const MAX_SESSIONS: usize = 32;
+/// Sesiones simultáneas (varias aulas); al superar el máximo se descarta la que lleva más tiempo sin usarse.
+pub const MAX_SESSIONS: usize = 128;
 /// Memoria aproximada de todas las sesiones: unos pocos diseños enormes desalojan a los menos usados.
 const MAX_WEIGHT: usize = 384 << 20;
 

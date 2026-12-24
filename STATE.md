@@ -26,7 +26,7 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
 6. **Mapeo**: objetivo `Speed` (profundidad óptima) por defecto; si no cabe en el chip se reintenta con `Area`.
 7. `iverilog`/`yosys` se han usado solo como oráculo externo durante el desarrollo; no son dependencia.
 8. **Banco de trabajo** (`workbench.rs`): diseño compilado + `GateSim` + placa + captura; lo comparten CLI y servidor.
-9. **Sesiones HTTP**: cada pestaña usa un `session` propio (máx. 32, LRU). `/api/report` permite recuperar el
+9. **Sesiones HTTP**: cada pestaña usa un `session` propio (máx. 128 o ~384 MB, LRU). `/api/report` permite recuperar el
    último informe al recargar la página.
 10. `resolve` propaga constantes sobre todo el diseño antes de podar, y detecta bucles también en lógica sin usar.
 11. **Memorias que no caben en una BRAM** (borradas en el reset, varias escrituras por flanco): si tienen como mucho
