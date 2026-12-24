@@ -1,0 +1,6 @@
+# Mini-RV32I: SW se lee en la dirección 0xF0; LED y visualizador se escriben en 0xFC
+set_io clk CLK
+set_io rst RST
+set_io sw[15:0] SW[15:0]
+set_io led[15:0] LED[15:0]
+set_io seg_val[15:0] SEG_VAL[15:0]

@@ -313,7 +313,7 @@ impl ViewOpts {
 struct BramReq {
     session: Option<String>,
     memory: String,
-    /// `mips`, `arm` o `hex`.
+    /// `mips`, `arm`, `rv32i` o `hex`.
     mode: String,
     source: String,
     #[serde(flatten)]
@@ -330,8 +330,14 @@ async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> A
         let isa = match req.mode.as_str() {
             "mips" => Some(softcore_asm::Isa::Mips),
             "arm" => Some(softcore_asm::Isa::Arm),
+            "rv32i" => Some(softcore_asm::Isa::Rv32i),
             "hex" => None,
-            m => return Err(ApiError::bad(format!("Modo desconocido: '{}' (use mips, arm o hex)", view::clip(m, 20)))),
+            m => {
+                return Err(ApiError::bad(format!(
+                    "Modo desconocido: '{}' (use mips, arm, rv32i o hex)",
+                    view::clip(m, 20)
+                )))
+            }
         };
         if isa.is_some() && width != 32 {
             return Err(ApiError::bad(format!(

@@ -327,6 +327,10 @@ fn detect_softcore(n: &Netlist) -> Option<SoftCore> {
     let imem = mem("imem")?;
     let instr = sig("instr").filter(|&i| n.signals[i].bits.len() == 32)?;
     let pc = sig("pc")?;
-    let isa = if n.name.to_ascii_lowercase().contains("arm") { Isa::Arm } else { Isa::Mips };
+    let isa = match n.name.to_ascii_lowercase() {
+        name if name.contains("rv32") || name.contains("riscv") => Isa::Rv32i,
+        name if name.contains("arm") => Isa::Arm,
+        _ => Isa::Mips,
+    };
     Some(SoftCore { isa, pc, instr, imem: imem.name.clone(), dmem: mem("dmem").map(|m| m.name.clone()) })
 }

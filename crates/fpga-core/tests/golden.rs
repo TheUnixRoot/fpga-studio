@@ -165,7 +165,11 @@ fn combinational_sequential_fsm_and_memory_idioms() {
 #[test]
 fn softcore_programs_run_on_lut4() {
     for p in programs() {
-        let id = if p.isa == Isa::Mips { "05_mini_mips32" } else { "06_mini_arm32" };
+        let id = match p.isa {
+            Isa::Mips => "05_mini_mips32",
+            Isa::Arm => "06_mini_arm32",
+            Isa::Rv32i => "10_mini_rv32i",
+        };
         let (design, netlist) = build(example(id).map(|e| e.verilog).unwrap_or_default(), Goal::Speed);
         let words: Vec<u64> =
             assemble(p.isa, p.source, 256).expect("ensambla").words.iter().map(|&w| w as u64).collect();

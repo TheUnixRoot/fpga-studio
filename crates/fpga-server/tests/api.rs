@@ -49,8 +49,8 @@ async fn catalogue_and_static_files() {
     let luts: Vec<_> = v["devices"].as_array().expect("chips").iter().map(|d| d["lut4"].as_u64()).collect();
     assert_eq!(luts, [Some(256), Some(1024), Some(4096)]);
     let (_, v) = get(&app, "/api/examples").await;
-    assert_eq!(v["examples"].as_array().map(Vec::len), Some(6));
-    assert_eq!(v["programs"].as_array().map(Vec::len), Some(4));
+    assert_eq!(v["examples"].as_array().map(Vec::len), Some(7));
+    assert_eq!(v["programs"].as_array().map(Vec::len), Some(6));
 
     let page = Request::get("/").body(Body::empty()).expect("petición");
     let (s, kind, body) = raw(&app, page).await;
@@ -168,8 +168,11 @@ async fn yosys_json_import() {
 async fn programs_run_on_the_synthesized_cpus() {
     let app = fpga_server::api::router();
     for p in programs() {
-        let mips = p.id.starts_with("mips");
-        let (id, mode) = if mips { ("05_mini_mips32", "mips") } else { ("06_mini_arm32", "arm") };
+        let (id, mode) = match p.id.split('_').next() {
+            Some("mips") => ("05_mini_mips32", "mips"),
+            Some("rv32i") => ("10_mini_rv32i", "rv32i"),
+            _ => ("06_mini_arm32", "arm"),
+        };
         assert_eq!(synth(&app, id, "edu1k").await.0, StatusCode::OK);
         let (s, v) = post(&app, "/api/bram/load", json!({ "memory": "imem", "mode": mode, "source": p.source })).await;
         assert_eq!(s, StatusCode::OK, "{v}");

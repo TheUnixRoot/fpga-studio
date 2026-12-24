@@ -94,6 +94,7 @@ struct SynthArgs {
 enum IsaArg {
     Mips,
     Arm,
+    Rv32i,
 }
 
 #[derive(Args)]
@@ -329,9 +330,9 @@ fn sim(a: &SimArgs) -> Result<(), Failure> {
         let isa = match a.isa {
             Some(IsaArg::Mips) => Isa::Mips,
             Some(IsaArg::Arm) => Isa::Arm,
-            None => {
-                core_isa.ok_or_else(|| "indique --isa mips|arm: el diseño no es un soft-core conocido".to_string())?
-            }
+            Some(IsaArg::Rv32i) => Isa::Rv32i,
+            None => core_isa
+                .ok_or_else(|| "indique --isa mips|arm|rv32i: el diseño no es un soft-core conocido".to_string())?,
         };
         let (width, depth) = bench
             .memory_shape(&a.memory)
