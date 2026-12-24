@@ -1,5 +1,6 @@
 use super::auto::FreePins;
 use super::pcf::MAX_DIAGS;
+use super::vga::rgb888;
 use super::*;
 use crate::error::{Diagnostic, Loc};
 use crate::netlist::TopPort;
@@ -252,4 +253,121 @@ fn multiplexed_digits_are_latched() {
     assert_eq!(st.digits, [5, 6, 7, 8].map(hex_segments));
     st.update_outputs(&map, |_| true);
     assert_eq!(st.digits, [5, 6, 7, 8].map(hex_segments), "sin AN activo se conserva la imagen");
+}
+
+#[test]
+fn peripheral_pins_parse_and_bind() {
+    assert_eq!(BoardPin::parse("vga_rgb11"), Some(BoardPin::VgaRgb(11)));
+    assert_eq!(BoardPin::parse("Uart_Rx"), Some(BoardPin::UartRx));
+    for bad in ["VGA_X[6]", "VGA_RGB[12]", "VGA_WE[0]", "VGA_WE0", "UART_TX1", "VGA_X", "VGA", "UART"] {
+        assert_eq!(BoardPin::parse(bad), None, "{bad}");
+    }
+    let ports = vec![
+        port("x", PortDir::Output, 2, 6),
+        port("y", PortDir::Output, 8, 6),
+        port("color", PortDir::Output, 20, 12),
+        port("we", PortDir::Output, 40, 1),
+        port("rx", PortDir::Input, 50, 1),
+        port("tx", PortDir::Output, 51, 1),
+    ];
+    let bound = |text: &str| bind(&parse_pcf(text).unwrap(), &ports);
+    let text = "set_io x VGA_X[5:0]\nset_io y[0:5] VGA_Y[0:5]\nset_io color VGA_RGB[11:0]\nset_io we VGA_WE\n\
+                set_io rx UART_RX\nset_io tx UART_TX\n";
+    let (map, warn) = bound(text).unwrap();
+    assert!(warn.is_empty(), "{warn:?}");
+    assert!(map.has_vga() && map.has_uart());
+    assert_eq!((map.pin_of(0, 5), map.pin_of(1, 5)), (Some(BoardPin::VgaX(5)), Some(BoardPin::VgaY(5))));
+    assert_eq!((map.pin_of(2, 11), map.pin_of(3, 0)), (Some(BoardPin::VgaRgb(11)), Some(BoardPin::VgaWe)));
+    assert_eq!(map.inputs().map(|p| p.pin).collect::<Vec<_>>(), [BoardPin::UartRx]);
+    assert_eq!(BoardState::default().input_levels(&map).count(), 0, "UART_RX no es un mando");
+    assert_eq!(serde_json::to_string(&map.pins[0].pin).unwrap(), "\"VGA_X[0]\"");
+
+    // Una pantalla sin escritura o sin color no enseñaría nada.
+    for (text, name) in [("set_io x VGA_X[5:0]", "VGA_WE"), ("set_io we VGA_WE", "VGA_RGB")] {
+        let (map, warn) = bound(text).unwrap();
+        assert!(map.has_vga() && !map.has_uart());
+        let w = warn.iter().find(|w| w.code == "PCF_VGA_INCOMPLETE").unwrap();
+        assert!(w.message.contains(name), "{w}");
+    }
+    // Lo típico: cruzar los nombres mirando el cable desde el ordenador.
+    let e = bound("set_io rx UART_TX\nset_io tx UART_RX").unwrap_err();
+    assert_eq!(codes(&e), [("PCF_DIRECTION", Some(1), Some(8)), ("PCF_DIRECTION", Some(2), Some(8))]);
+    assert!(e[0].message.contains("recibe por UART_RX") && e[1].message.contains("transmite por UART_TX"));
+    assert_eq!(codes(&parse_pcf("set_io a UART_TX\nset_io b UART_TX").unwrap_err())[0].0, "PCF_DUPLICATE");
+}
+
+#[test]
+fn wrong_peripheral_names_get_advice() {
+    for (pin, code, advice) in [
+        ("VGA_X", "PCF_UNKNOWN_PIN", "escribe VGA_X[0], o VGA_X[5:0]"),
+        ("VGA_Y[6:0]", "PCF_UNKNOWN_PIN", "VGA_Y tiene 6 pines, VGA_Y[5:0]"),
+        ("VGA_WE[0]", "PCF_UNKNOWN_PIN", "'VGA_WE' es un solo pin"),
+        ("VGA_R[3:0]", "PCF_UNKNOWN_PIN", "rojo [11:8]"),
+        ("vga_hs", "PCF_UNKNOWN_PIN", "no usa sincronismos"),
+        ("RsRx", "PCF_UNKNOWN_PIN", "UART_RX (entra en él)"),
+        ("UART_TXD", "PCF_UNKNOWN_PIN", "UART_TX (sale del diseño)"),
+        ("VGA_CLEER", "PCF_UNKNOWN_PIN", "¿querías decir VGA_CLEAR?"),
+        ("W5", "PCF_UNKNOWN_PIN", "pin desconocido 'W5'; la placa tiene CLK"),
+        ("LED16", "PCF_UNKNOWN_PIN", "LED tiene 16 pines, LED[15:0]"),
+        ("VGA_X[5:0]", "PCF_WIDTH", "son 6 pines"),
+    ] {
+        let e = parse_pcf(&format!("set_io a[0] {pin}")).unwrap_err();
+        assert_eq!((e.len(), e[0].code.as_str(), e[0].line), (1, code, Some(1)), "{pin}");
+        assert!(e[0].message.contains(advice), "{pin}: {}", e[0]);
+    }
+}
+
+#[test]
+fn auto_pcf_connects_the_peripherals() {
+    let out = |name: &str, first, width| port(name, PortDir::Output, first, width);
+    let ports = vec![
+        port("clk", PortDir::Input, 2, 1),
+        port("i_Rx_Serial", PortDir::Input, 3, 1),
+        out("o_Tx_Serial", 4, 1),
+        out("vga_x", 10, 6),
+        out("vga_y", 16, 7),
+        out("vga_rgb", 30, 12),
+        out("vga_we", 50, 1),
+        out("vga_clear", 51, 1),
+        out("led", 60, 8),
+    ];
+    let expected = "\
+# Asignación de pines generada automáticamente a partir de los nombres
+set_io clk CLK
+set_io i_Rx_Serial UART_RX
+set_io o_Tx_Serial UART_TX
+set_io vga_x[5:0] VGA_X[5:0]
+set_io vga_y[5:0] VGA_Y[5:0]
+# sin pin libre: vga_y[6]
+set_io vga_rgb[11:0] VGA_RGB[11:0]
+set_io vga_we VGA_WE
+set_io vga_clear VGA_CLEAR
+set_io led[7:0] LED[7:0]
+";
+    assert_eq!(auto_pcf(&ports), expected);
+    for (rx, tx) in [("rx", "tx"), ("rxd", "txd"), ("uart_rx", "uart_tx"), ("rx_i", "tx_o"), ("RsRx", "RsTx")] {
+        let ports = [port(rx, PortDir::Input, 2, 1), out(tx, 3, 1)];
+        let (map, _) = bind(&parse_pcf(&auto_pcf(&ports)).unwrap(), &ports).unwrap();
+        assert_eq!((map.pin_of(0, 0), map.pin_of(1, 0)), (Some(BoardPin::UartRx), Some(BoardPin::UartTx)), "{rx}");
+    }
+}
+
+/// Lo que en la v1 iba a los LED o a los interruptores y no encaja del todo con un periférico sigue donde estaba.
+#[test]
+fn auto_pcf_keeps_v1_assignments() {
+    let out = |name: &str, first, width| port(name, PortDir::Output, first, width);
+    // Controlador VGA clásico: sin `vga_we` no hay forma de escribir en la pantalla.
+    let ports = vec![out("vga_hs", 2, 1), out("vga_vs", 3, 1), out("vga_rgb", 4, 12), out("vga_x", 20, 10)];
+    let text = auto_pcf(&ports);
+    assert!(!text.contains("] VGA") && !text.contains(" VGA_"), "{text}");
+    assert!(text.contains("set_io vga_rgb[11:0] LED[13:2]"), "{text}");
+    // Buses y direcciones que no son un puerto serie.
+    let ports = vec![port("rx", PortDir::Input, 2, 8), port("tx", PortDir::Input, 10, 1), out("rx_led", 11, 1)];
+    let (map, _) = bind(&parse_pcf(&auto_pcf(&ports)).unwrap(), &ports).unwrap();
+    assert!(!map.has_uart() && !map.has_vga());
+}
+
+#[test]
+fn colours_expand_to_the_full_range() {
+    assert_eq!([0x000, 0xFFF, 0xF80, 0x123].map(rgb888), [[0; 3], [255; 3], [255, 136, 0], [17, 34, 51]]);
 }

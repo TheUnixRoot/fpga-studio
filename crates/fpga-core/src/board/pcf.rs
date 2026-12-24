@@ -1,6 +1,6 @@
 //! Fichero de restricciones de pines (`.pcf`): análisis y asociación a los puertos del diseño.
 
-use super::{closest, parse_index, quote, range, BoardPin, BoundPin, PinMap, SegMode, BANKS, PIN_HELP};
+use super::{closest, parse_index, quote, range, BoardPin, BoundPin, PinMap, SegMode, BANKS, PIN_HELP, SINGLES};
 use crate::error::{DResult, Diagnostic, Loc, Stage};
 use crate::netlist::{PortDir, TopPort};
 use std::collections::{HashMap, HashSet};
@@ -73,6 +73,38 @@ fn split_port(text: &str) -> Option<(&str, Option<(u32, u32)>)> {
     (!name.is_empty()).then_some((name, range))
 }
 
+/// Explica por qué `text` no es un pin de la placa.
+fn unknown_pin(text: &str) -> String {
+    let up = text.to_ascii_uppercase();
+    let bank = |name: &str| BANKS.iter().find(|b| b.0 == name);
+    if let Some((name, n, _)) = bank(&up) {
+        return format!("falta el índice de '{name}': escribe {name}[0], o {name}[{}:0] para un bus", n - 1);
+    }
+    let name = up.split('[').next().unwrap_or("");
+    let shown = quote(text);
+    if let Some((name, _)) = SINGLES.iter().find(|s| s.0 == name) {
+        return format!("'{name}' es un solo pin: se escribe sin índice, no '{shown}'");
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if let Some((name, n, _)) = bank(stem) {
+        return format!("'{shown}' no existe: {name} tiene {n} pines, {name}[{}:0]", n - 1);
+    }
+    let advice = match stem {
+        "VGA_R" | "VGA_G" | "VGA_B" | "VGA_RED" | "VGA_GREEN" | "VGA_BLUE" => {
+            "; el color va junto en VGA_RGB[11:0]: rojo [11:8], verde [7:4] y azul [3:0]".to_string()
+        }
+        "VGA_HS" | "VGA_VS" | "VGA_HSYNC" | "VGA_VSYNC" | "HSYNC" | "VSYNC" => {
+            "; esta pantalla no usa sincronismos: cada ciclo con VGA_WE a 1 pinta VGA_RGB en (VGA_X, VGA_Y)".to_string()
+        }
+        "TX" | "TXD" | "UART_TXD" | "RSTX" | "RX" | "RXD" | "UART_RXD" | "RSRX" => {
+            "; el puerto serie es UART_TX (sale del diseño) y UART_RX (entra en él)".to_string()
+        }
+        _ => closest(stem, BANKS.iter().map(|b| b.0).chain(SINGLES.iter().map(|s| s.0)).filter(|n| n.len() > 3))
+            .map_or(String::new(), |c| format!("; ¿querías decir {c}?")),
+    };
+    format!("pin desconocido '{shown}'{advice}; la placa tiene {PIN_HELP}")
+}
+
 fn parse_set_io(words: &[(u32, &str)], line: u32) -> Result<PcfEntry, Diagnostic> {
     let end = words.last().map_or(1, |(c, w)| c.saturating_add(w.chars().count() as u32));
     let syntax = |col: u32, msg: String| Diagnostic::error(Stage::Pcf, "PCF_SYNTAX", msg, Loc::new(line, col));
@@ -113,16 +145,8 @@ fn parse_set_io(words: &[(u32, &str)], line: u32) -> Result<PcfEntry, Diagnostic
     let (name, bits) = split_port(port.1).ok_or_else(|| {
         syntax(port.0, format!("puerto mal escrito: '{}'; usa nombre, nombre[3] o nombre[7:0]", quote(port.1)))
     })?;
-    let pins = BoardPin::parse_range(pin.1).ok_or_else(|| {
-        let bank = BANKS.iter().find(|b| b.0.eq_ignore_ascii_case(pin.1));
-        let msg = match bank {
-            Some((name, n, _)) => {
-                format!("falta el índice de '{name}': escribe {name}[0], o {name}[{}:0] para un bus", n - 1)
-            }
-            None => format!("pin desconocido '{}'; la placa tiene {PIN_HELP}", quote(pin.1)),
-        };
-        Diagnostic::error(Stage::Pcf, "PCF_UNKNOWN_PIN", msg, Loc::new(line, pin.0))
-    })?;
+    let pins = BoardPin::parse_range(pin.1)
+        .ok_or_else(|| Diagnostic::error(Stage::Pcf, "PCF_UNKNOWN_PIN", unknown_pin(pin.1), Loc::new(line, pin.0)))?;
     let bits = match bits {
         None => None,
         Some((hi, lo)) => {
@@ -227,7 +251,7 @@ pub(super) fn bit_ranges(bits: &[usize]) -> String {
 /// menos significativo del puerto.
 ///
 /// Errores: `PCF_UNKNOWN_PORT`, `PCF_DIRECTION`, `PCF_WIDTH`, `PCF_DUPLICATE`. Avisos:
-/// `PCF_UNCONSTRAINED` (uno por puerto con bits sin pin), `PCF_SEG_CONFLICT` y, con `--warn-no-port`,
+/// `PCF_UNCONSTRAINED` (uno por puerto con bits sin pin), `PCF_SEG_CONFLICT`, `PCF_VGA_INCOMPLETE` y, con `--warn-no-port`,
 /// `PCF_UNKNOWN_PORT`.
 pub fn bind(pcf: &Pcf, ports: &[TopPort]) -> DResult<(PinMap, Vec<Diagnostic>)> {
     let mut by_name: HashMap<&str, usize> = HashMap::new();
@@ -261,9 +285,14 @@ pub fn bind(pcf: &Pcf, ports: &[TopPort]) -> DResult<(PinMap, Vec<Diagnostic>)> 
         let name = quote(&port.name);
         if let Some(pin) = e.pins.iter().find(|p| p.dir() != port.dir) {
             let (d, b) = (dir_name(port.dir), dir_name(pin.dir()));
+            let hint = match pin {
+                BoardPin::UartTx => "; el diseño recibe por UART_RX",
+                BoardPin::UartRx => "; el diseño transmite por UART_TX",
+                _ => "",
+            };
             error(
                 "PCF_DIRECTION",
-                format!("'{name}' es una {d} del diseño, pero {pin} solo puede conectarse a una {b}"),
+                format!("'{name}' es una {d} del diseño, pero {pin} solo puede conectarse a una {b}{hint}"),
             );
             continue;
         }
@@ -311,6 +340,20 @@ pub fn bind(pcf: &Pcf, ports: &[TopPort]) -> DResult<(PinMap, Vec<Diagnostic>)> 
     if raw_seg && map.seg_mode() == SegMode::Value {
         let msg = "se usan a la vez SEG_VAL y AN/SEG: el visualizador mostrará SEG_VAL";
         warnings.push(Diagnostic::warning(Stage::Pcf, "PCF_SEG_CONFLICT", msg, Loc::default()));
+    }
+    let uses = |f: fn(&BoardPin) -> bool| map.pins.iter().any(|p| f(&p.pin));
+    if map.has_vga() {
+        let missing = if !uses(|p| *p == BoardPin::VgaWe) {
+            Some("VGA_WE: no se pintará ningún píxel")
+        } else if !uses(|p| matches!(p, BoardPin::VgaRgb(_))) {
+            Some("VGA_RGB: todos los píxeles serán negros")
+        } else {
+            None
+        };
+        if let Some(m) = missing {
+            let msg = format!("se usa la pantalla, pero no hay nada conectado a {m}");
+            warnings.push(Diagnostic::warning(Stage::Pcf, "PCF_VGA_INCOMPLETE", msg, Loc::default()));
+        }
     }
     Ok((map, warnings))
 }

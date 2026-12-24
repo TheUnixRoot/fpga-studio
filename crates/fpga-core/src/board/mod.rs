@@ -10,20 +10,30 @@
 //! | `SEG_VAL[0..15]`    | salida    | valor que la placa muestra en hexadecimal en los 4 dígitos   |
 //! | `AN[0..3]`          | salida    | selección de dígito, activa a **nivel bajo**; `AN[0]` = derecha |
 //! | `SEG[0..6]`         | salida    | segmentos a..g, encendidos a **nivel bajo**                  |
+//! | `VGA_X[0..5]`, `VGA_Y[0..5]` | salida | píxel de la pantalla de 64×64; `(0, 0)` = arriba a la izquierda |
+//! | `VGA_RGB[0..11]`    | salida    | color RGB444: `[11:8]` rojo, `[7:4]` verde, `[3:0]` azul      |
+//! | `VGA_WE`            | salida    | escribe el píxel en el flanco de subida del reloj            |
+//! | `VGA_CLEAR`         | salida    | pone la pantalla en negro; gana a `VGA_WE`. Opcional         |
+//! | `UART_TX`           | salida    | puerto serie 8N1 del diseño a la placa; en reposo, 1         |
+//! | `UART_RX`           | entrada   | puerto serie 8N1 de la placa al diseño; en reposo, 1         |
 //!
 //! El visualizador se maneja con `SEG_VAL` (la placa decodifica) o, alternativamente, con `AN`/`SEG`
 //! multiplexados: la placa memoriza los segmentos de cada dígito mientras su `AN` está activo, así que
 //! basta con que el diseño los recorra a cualquier velocidad.
+//!
+//! La temporización exacta de la pantalla está en [`vga`] y la del puerto serie, en [`uart`].
 
 mod auto;
 mod pcf;
 #[cfg(test)]
 mod tests;
+pub mod uart;
+pub mod vga;
 
 pub use auto::{active_low_resets, auto_pcf};
 pub use pcf::{bind, parse_pcf, MissingPort, Pcf, PcfEntry, MAX_PCF_BYTES};
 
-use crate::netlist::{NetId, PortDir};
+use crate::netlist::{NetId, PortDir, NET1};
 use serde::{Serialize, Serializer};
 use std::fmt;
 
@@ -37,21 +47,41 @@ pub enum BoardPin {
     SegVal(u8),
     An(u8),
     Seg(u8),
+    VgaX(u8),
+    VgaY(u8),
+    VgaRgb(u8),
+    VgaWe,
+    VgaClear,
+    UartTx,
+    UartRx,
 }
 
 /// Banco indexado: nombre, número de pines y constructor.
 type Bank = (&'static str, u8, fn(u8) -> BoardPin);
-const BANKS: [Bank; 6] = [
+const BANKS: [Bank; 9] = [
     ("SW", 16, BoardPin::Sw),
     ("BTN", 5, BoardPin::Btn),
     ("LED", 16, BoardPin::Led),
     ("SEG_VAL", 16, BoardPin::SegVal),
     ("AN", 4, BoardPin::An),
     ("SEG", 7, BoardPin::Seg),
+    ("VGA_X", 6, BoardPin::VgaX),
+    ("VGA_Y", 6, BoardPin::VgaY),
+    ("VGA_RGB", 12, BoardPin::VgaRgb),
+];
+/// Pines sin índice.
+const SINGLES: [(&str, BoardPin); 6] = [
+    ("CLK", BoardPin::Clk),
+    ("RST", BoardPin::Rst),
+    ("VGA_WE", BoardPin::VgaWe),
+    ("VGA_CLEAR", BoardPin::VgaClear),
+    ("UART_TX", BoardPin::UartTx),
+    ("UART_RX", BoardPin::UartRx),
 ];
 const BUTTON_ALIASES: [&str; 5] = ["BTNC", "BTNU", "BTND", "BTNL", "BTNR"];
 const PIN_HELP: &str =
-    "CLK, RST, SW[0..15], BTN[0..4] (BTNC BTNU BTND BTNL BTNR), LED[0..15], SEG_VAL[0..15], AN[0..3], SEG[0..6]";
+    "CLK, RST, SW[0..15], BTN[0..4] (BTNC BTNU BTND BTNL BTNR), LED[0..15], SEG_VAL[0..15], AN[0..3], SEG[0..6], \
+     VGA_X[0..5], VGA_Y[0..5], VGA_RGB[0..11], VGA_WE, VGA_CLEAR, UART_TX, UART_RX";
 
 impl BoardPin {
     /// Acepta `SW[3]`, `SW3`, `BTNC`, `CLK`..., sin distinguir mayúsculas.
@@ -65,10 +95,8 @@ impl BoardPin {
     /// Como [`parse`](Self::parse), pero admite además rangos `SW[7:0]` (en el orden escrito).
     fn parse_range(text: &str) -> Option<Vec<BoardPin>> {
         let up = text.to_ascii_uppercase();
-        match up.as_str() {
-            "CLK" => return Some(vec![BoardPin::Clk]),
-            "RST" => return Some(vec![BoardPin::Rst]),
-            _ => {}
+        if let Some(&(_, pin)) = SINGLES.iter().find(|s| s.0 == up) {
+            return Some(vec![pin]);
         }
         if let Some(i) = BUTTON_ALIASES.iter().position(|a| *a == up) {
             return Some(vec![BoardPin::Btn(i as u8)]);
@@ -92,23 +120,40 @@ impl BoardPin {
     /// Dirección **vista desde el diseño**: los interruptores son entradas y los LED, salidas.
     pub fn dir(self) -> PortDir {
         match self {
-            BoardPin::Clk | BoardPin::Rst | BoardPin::Sw(_) | BoardPin::Btn(_) => PortDir::Input,
+            BoardPin::Clk | BoardPin::Rst | BoardPin::Sw(_) | BoardPin::Btn(_) | BoardPin::UartRx => PortDir::Input,
             _ => PortDir::Output,
+        }
+    }
+
+    /// Banco (o nombre completo, si no lleva índice) y posición dentro de él.
+    fn bank_index(self) -> (&'static str, usize) {
+        match self {
+            BoardPin::Clk => ("CLK", 0),
+            BoardPin::Rst => ("RST", 0),
+            BoardPin::Sw(i) => ("SW", i as usize),
+            BoardPin::Btn(i) => ("BTN", i as usize),
+            BoardPin::Led(i) => ("LED", i as usize),
+            BoardPin::SegVal(i) => ("SEG_VAL", i as usize),
+            BoardPin::An(i) => ("AN", i as usize),
+            BoardPin::Seg(i) => ("SEG", i as usize),
+            BoardPin::VgaX(i) => ("VGA_X", i as usize),
+            BoardPin::VgaY(i) => ("VGA_Y", i as usize),
+            BoardPin::VgaRgb(i) => ("VGA_RGB", i as usize),
+            BoardPin::VgaWe => ("VGA_WE", 0),
+            BoardPin::VgaClear => ("VGA_CLEAR", 0),
+            BoardPin::UartTx => ("UART_TX", 0),
+            BoardPin::UartRx => ("UART_RX", 0),
         }
     }
 }
 
 impl fmt::Display for BoardPin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            BoardPin::Clk => f.write_str("CLK"),
-            BoardPin::Rst => f.write_str("RST"),
-            BoardPin::Sw(i) => write!(f, "SW[{i}]"),
-            BoardPin::Btn(i) => write!(f, "BTN[{i}]"),
-            BoardPin::Led(i) => write!(f, "LED[{i}]"),
-            BoardPin::SegVal(i) => write!(f, "SEG_VAL[{i}]"),
-            BoardPin::An(i) => write!(f, "AN[{i}]"),
-            BoardPin::Seg(i) => write!(f, "SEG[{i}]"),
+        let (name, index) = self.bank_index();
+        if SINGLES.iter().any(|s| s.0 == name) {
+            f.write_str(name)
+        } else {
+            write!(f, "{name}[{index}]")
         }
     }
 }
@@ -222,6 +267,44 @@ impl PinMap {
             SegMode::Off
         }
     }
+    /// Algún pin de la pantalla está conectado.
+    pub fn has_vga(&self) -> bool {
+        self.pins.iter().any(|p| p.pin.bank_index().0.starts_with("VGA_"))
+    }
+    /// Algún pin del puerto serie está conectado.
+    pub fn has_uart(&self) -> bool {
+        self.pins.iter().any(|p| matches!(p.pin, BoardPin::UartTx | BoardPin::UartRx))
+    }
+}
+
+/// Pines `AN`/`SEG` del visualizador multiplexado. Es lo único de los mandos y luces de la placa que tiene memoria
+/// y hay que mirar en todos los ciclos; el resto depende solo del estado final.
+#[derive(Debug, Clone)]
+pub(crate) struct SegScan {
+    /// `AN[0..3]` y `SEG[0..6]`; los no conectados leen 1 (inactivos).
+    nets: [NetId; 11],
+}
+
+impl SegScan {
+    /// `None` si el diseño no multiplexa el visualizador.
+    pub fn new(map: &PinMap) -> Option<SegScan> {
+        let mut nets = [NET1; 11];
+        for p in &map.pins {
+            let slot = match p.pin {
+                BoardPin::An(i) => nets.get_mut(i as usize),
+                BoardPin::Seg(i) => nets.get_mut(4 + i as usize),
+                _ => None,
+            };
+            if let Some(s) = slot {
+                *s = p.net;
+            }
+        }
+        (map.seg_mode() == SegMode::Multiplexed).then_some(SegScan { nets })
+    }
+    /// Niveles de todos los pines, para saber si han cambiado.
+    pub fn levels(&self, net: impl Fn(NetId) -> bool) -> u16 {
+        self.nets.iter().rev().fold(0, |w, &n| w << 1 | net(n) as u16)
+    }
 }
 
 /// Forma en que el diseño controla el visualizador de 7 segmentos.
@@ -262,8 +345,8 @@ pub struct BoardState {
 }
 
 impl BoardState {
-    /// Nivel que la placa pone en un pin de entrada. `None` para las salidas y para `CLK`, que lo
-    /// genera el simulador.
+    /// Nivel que la placa pone en un pin de entrada. `None` para las salidas, para `CLK`, que lo genera
+    /// el simulador, y para `UART_RX`, que lo genera [`uart::Uart`].
     pub fn input_value(&self, pin: BoardPin) -> Option<bool> {
         let bit = |v: u16, i: u8| v.checked_shr(i as u32).unwrap_or(0) & 1 == 1;
         match pin {
@@ -306,6 +389,15 @@ impl BoardState {
                 SegMode::Multiplexed if anodes >> i & 1 == 1 => *d = lit,
                 SegMode::Multiplexed => {}
             }
+        }
+    }
+
+    /// Memoriza en los dígitos los niveles de [`SegScan::levels`]: lo mismo que hace
+    /// [`update_outputs`](Self::update_outputs) en modo multiplexado.
+    pub(crate) fn latch_digits(&mut self, levels: u16) {
+        let lit = (!levels >> 4 & 0x7F) as u8;
+        for (_, d) in self.digits.iter_mut().enumerate().filter(|(i, _)| levels >> i & 1 == 0) {
+            *d = lit;
         }
     }
 

@@ -1,7 +1,7 @@
 //! Restricciones de pines generadas a partir de los nombres de los puertos.
 
 use super::pcf::bit_ranges;
-use super::{quote, BoardPin, BANKS};
+use super::{quote, BoardPin, BANKS, SINGLES};
 use crate::netlist::{PortDir, TopPort};
 
 /// Función que sugiere el nombre de un puerto.
@@ -15,7 +15,20 @@ enum Role {
     SegValue,
     Anode,
     Segments,
+    UartRx,
+    UartTx,
+    VgaX,
+    VgaY,
+    VgaRgb,
+    VgaWe,
+    VgaClear,
     Other,
+}
+
+impl Role {
+    fn is_vga(self) -> bool {
+        matches!(self, Role::VgaX | Role::VgaY | Role::VgaRgb | Role::VgaWe | Role::VgaClear)
+    }
 }
 
 /// Entradas de 1 bit cuyo nombre indica un reset activo a nivel bajo.
@@ -51,6 +64,9 @@ fn guess_role(port: &TopPort) -> Role {
                 Role::Button
             } else if starts(&["sw", "interruptor"]) {
                 Role::Switch
+            } else if single && matches!(n, "rx" | "rxd" | "uart_rx" | "uart_rxd" | "serial_rx" | "rx_serial" | "rsrx")
+            {
+                Role::UartRx
             } else {
                 Role::Other
             }
@@ -62,7 +78,15 @@ fn guess_role(port: &TopPort) -> Role {
             }
             _ if starts(&["led"]) => Role::Led,
             _ if starts(&["seg", "value", "valor", "hex", "display"]) => Role::SegValue,
-            _ => Role::Other,
+            "tx" | "txd" | "uart_tx" | "uart_txd" | "serial_tx" | "tx_serial" | "rstx" if single => Role::UartTx,
+            _ => match n.strip_prefix("vga").map(|n| n.trim_start_matches('_')) {
+                Some("x" | "col") => Role::VgaX,
+                Some("y" | "row") => Role::VgaY,
+                Some("rgb" | "color" | "pixel") if port.nets.len() <= 12 => Role::VgaRgb,
+                Some("we" | "wr" | "write") if single => Role::VgaWe,
+                Some("clear" | "clr") if single => Role::VgaClear,
+                _ => Role::Other,
+            },
         },
     }
 }
@@ -73,7 +97,7 @@ pub(super) struct FreePins(pub(super) Vec<BoardPin>);
 impl FreePins {
     pub(super) fn new() -> Self {
         let banks = BANKS.iter().flat_map(|&(_, n, make)| (0..n).map(make));
-        FreePins([BoardPin::Clk, BoardPin::Rst].into_iter().chain(banks).collect())
+        FreePins(SINGLES.iter().map(|s| s.1).chain(banks).collect())
     }
     /// Da pines que cumplan `want` a los bits que aún no tengan.
     fn give(&mut self, slots: &mut [Option<BoardPin>], want: impl Fn(BoardPin) -> bool) {
@@ -87,6 +111,9 @@ impl FreePins {
 /// Genera un `.pcf` razonable a partir de los nombres de los puertos. Lo que no se reconoce ocupa los
 /// primeros pines libres (entradas: `SW` y después `BTN`; salidas: `LED` y después `SEG_VAL`); los
 /// bits que no caben quedan anotados en un comentario.
+///
+/// La pantalla solo se usa si hay puertos para el color y para la escritura (`vga_rgb` y `vga_we`): un
+/// controlador VGA clásico, con `vga_hs` y `vga_vs`, no sabría manejarla.
 pub fn auto_pcf(ports: &[TopPort]) -> String {
     let mut free = FreePins::new();
     let mut slots: Vec<Vec<Option<BoardPin>>> = ports.iter().map(|p| vec![None; p.nets.len()]).collect();
@@ -96,6 +123,9 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
         if let Some(i) = ports.iter().position(|p| p.dir == PortDir::Output && p.nets.len() == 7) {
             roles[i] = Role::Segments;
         }
+    }
+    if !(roles.contains(&Role::VgaWe) && roles.contains(&Role::VgaRgb)) {
+        roles.iter_mut().filter(|r| r.is_vga()).for_each(|r| *r = Role::Other);
     }
     let mux = roles.contains(&Role::Anode) && roles.contains(&Role::Segments);
     for (role, slot) in roles.iter().zip(&mut slots) {
@@ -108,6 +138,13 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
             Role::Anode if mux => free.give(slot, |p| matches!(p, BoardPin::An(_))),
             Role::Segments if mux => free.give(slot, |p| matches!(p, BoardPin::Seg(_))),
             Role::SegValue | Role::Segments if !mux => free.give(slot, |p| matches!(p, BoardPin::SegVal(_))),
+            Role::UartRx => free.give(slot, |p| p == BoardPin::UartRx),
+            Role::UartTx => free.give(slot, |p| p == BoardPin::UartTx),
+            Role::VgaX => free.give(slot, |p| matches!(p, BoardPin::VgaX(_))),
+            Role::VgaY => free.give(slot, |p| matches!(p, BoardPin::VgaY(_))),
+            Role::VgaRgb => free.give(slot, |p| matches!(p, BoardPin::VgaRgb(_))),
+            Role::VgaWe => free.give(slot, |p| p == BoardPin::VgaWe),
+            Role::VgaClear => free.give(slot, |p| p == BoardPin::VgaClear),
             _ => {}
         }
     }
@@ -122,6 +159,8 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
             }
             // Un octavo segmento es el punto decimal, que esta placa no tiene; tampoco más de 4 dígitos.
             PortDir::Output if mux && matches!(role, Role::Segments | Role::Anode) => {}
+            // Las coordenadas de más de 6 bits se salen de la pantalla: un LED no las haría más visibles.
+            PortDir::Output if role.is_vga() => {}
             PortDir::Output => {
                 free.give(slot, |p| matches!(p, BoardPin::Led(_)));
                 if !mux {
@@ -154,10 +193,10 @@ fn emit_port(out: &mut String, port: &TopPort, slot: &[Option<BoardPin>]) {
     // Tramos de bits consecutivos con pines consecutivos del mismo banco.
     let mut i = 0;
     while let Some(Some(first)) = slot.get(i) {
-        let (bank, base) = bank_index(*first);
+        let (bank, base) = first.bank_index();
         let mut j = i;
         while let Some(Some(p)) = slot.get(j + 1) {
-            if bank_index(*p) != (bank, base + j + 1 - i) {
+            if p.bank_index() != (bank, base + j + 1 - i) {
                 break;
             }
             j += 1;
@@ -176,18 +215,5 @@ fn emit_port(out: &mut String, port: &TopPort, slot: &[Option<BoardPin>]) {
     if !rest.is_empty() {
         let what = if single { name.clone() } else { format!("{name}[{}]", bit_ranges(&rest)) };
         out.push_str(&format!("# sin pin libre: {what}\n"));
-    }
-}
-
-fn bank_index(p: BoardPin) -> (&'static str, usize) {
-    match p {
-        BoardPin::Clk => ("CLK", 0),
-        BoardPin::Rst => ("RST", 0),
-        BoardPin::Sw(i) => ("SW", i as usize),
-        BoardPin::Btn(i) => ("BTN", i as usize),
-        BoardPin::Led(i) => ("LED", i as usize),
-        BoardPin::SegVal(i) => ("SEG_VAL", i as usize),
-        BoardPin::An(i) => ("AN", i as usize),
-        BoardPin::Seg(i) => ("SEG", i as usize),
     }
 }
