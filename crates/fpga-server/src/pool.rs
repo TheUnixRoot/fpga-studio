@@ -5,7 +5,12 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
+
+/// Espera máxima en cola. Queda por debajo del plazo de inactividad de `net`: en un equipo lento el
+/// cliente recibe un 503 que lo explica y no una conexión cortada.
+const MAX_WAIT: Duration = Duration::from_secs(60);
 
 pub struct Pool {
     slots: Arc<Semaphore>,
@@ -16,7 +21,7 @@ pub struct Pool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolError {
-    /// Cola llena.
+    /// Cola llena, o espera agotada.
     Busy,
     /// El trabajo ha entrado en pánico.
     Crashed,
@@ -49,7 +54,8 @@ impl Pool {
                 return Err(PoolError::Busy);
             }
             let _waiting = Waiting(&self.waiting);
-            self.slots.clone().acquire_owned().await.map_err(|_| PoolError::Crashed)?
+            let turn = tokio::time::timeout(MAX_WAIT, self.slots.clone().acquire_owned()).await;
+            turn.map_err(|_| PoolError::Busy)?.map_err(|_| PoolError::Crashed)?
         };
         // El permiso viaja con el trabajo: si el cliente se desconecta, `spawn_blocking` no se puede
         // cancelar y liberarlo antes de tiempo dejaría superar el aforo a base de abandonar peticiones.
@@ -64,7 +70,6 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[tokio::test]
     async fn abandoned_jobs_keep_their_slot() {
