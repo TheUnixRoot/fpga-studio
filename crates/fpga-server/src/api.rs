@@ -224,6 +224,8 @@ struct SynthReq {
     device_id: String,
     top: Option<String>,
     session: Option<String>,
+    /// Texto del cliente que se devuelve en el informe, para que sepa de qué fuente salió.
+    tag: Option<String>,
 }
 
 async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq, MAX_BODY>) -> ApiResult {
@@ -236,7 +238,8 @@ async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq
         Some("yosys") => SourceKind::Yosys,
         Some(k) => return Err(ApiError::bad(format!("Tipo de fuente desconocido: '{}'", view::clip(k, 40)))),
     };
-    let (st2, ticket) = (st.clone(), st.sessions.ticket());
+    let tag = req.tag.as_deref().map(|t| view::clip(t, 64));
+    let (st2, design) = (st.clone(), st.sessions.ticket());
     let job = move || {
         let _memory = memory;
         let started = Instant::now();
@@ -248,9 +251,12 @@ async fn synthesize(State(st): State<Shared>, Input(req, memory): Input<SynthReq
         let mut report = view::report(&compiled);
         report["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
         report["session"] = json!(id);
+        report["design"] = json!(design);
+        report["tag"] = json!(tag);
         let bench = Workbench::new(Arc::new(compiled)).map_err(|e| ApiError::bad(e.to_string()))?;
+        report["clocks"] = json!(bench.trace().clocks());
         let report = Encoded::new(&report)?;
-        st2.sessions.insert(&id, ticket, Lab::new(bench, report.0.clone()));
+        st2.sessions.insert(&id, Lab::new(design, bench, report.0.clone()));
         Ok(report)
     };
     st.synth.run(job).await?
@@ -278,12 +284,16 @@ struct ViewOpts {
 }
 
 impl ViewOpts {
-    fn state(&self, bench: &Workbench) -> Value {
+    /// `design` es el del informe al que corresponde el estado: el cliente puede tener a la vista otro anterior.
+    fn state(&self, design: u64, bench: &Workbench) -> Value {
         let signals = self
             .signals
             .as_ref()
             .map(|s| s.split(',').take(4096).filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>());
-        view::state(bench, self.samples.unwrap_or(0).min(1024), signals.as_deref(), self.bram.as_deref())
+        let samples = self.samples.unwrap_or(0).min(1024);
+        let mut v = view::state(bench, samples, signals.as_deref(), self.bram.as_deref());
+        v["design"] = json!(design);
+        v
     }
 }
 
@@ -337,7 +347,7 @@ async fn bram_load(State(st): State<Shared>, Input(req, _): Small<BramReq>) -> A
             "ok": true,
             "memory": req.memory,
             "words": view::program(isa.or(core), &program, width),
-            "state": req.view.state(&bench),
+            "state": req.view.state(lab.design, &bench),
         }))
     };
     st.quick.run(job).await?
@@ -361,7 +371,7 @@ async fn sim_inputs(State(st): State<Shared>, Input(req, _): Small<InputsReq>) -
     let mut bench = lab.bench.clone().lock_owned().await;
     let job = move || {
         bench.set_inputs(req.switches, req.buttons, req.reset).map_err(|e| ApiError::bad(e.to_string()))?;
-        Encoded::new(&req.view.state(&bench))
+        Encoded::new(&req.view.state(lab.design, &bench))
     };
     st.quick.run(job).await?
 }
@@ -389,7 +399,7 @@ async fn sim_step(State(st): State<Shared>, Input(req, _): Small<StepReq>) -> Ap
     let job = move || {
         let end = Instant::now() + (STEP_BUDGET / (1 + st2.step.pressure())).max(MIN_STEP_BUDGET);
         let ran = bench.step(req.cycles, &mut || Instant::now() < end).map_err(|e| ApiError::bad(e.to_string()))?;
-        let mut v = req.view.state(&bench);
+        let mut v = req.view.state(lab.design, &bench);
         v["cycles_run"] = json!(ran);
         Encoded::new(&v)
     };
@@ -408,7 +418,7 @@ async fn sim_reset(State(st): State<Shared>, Input(req, _): Small<ResetReq>) -> 
     let mut bench = lab.bench.clone().lock_owned().await;
     let job = move || {
         bench.reset().map_err(|e| ApiError::bad(e.to_string()))?;
-        Encoded::new(&req.view.state(&bench))
+        Encoded::new(&req.view.state(lab.design, &bench))
     };
     st.quick.run(job).await?
 }
@@ -426,7 +436,7 @@ async fn sim_state(State(st): State<Shared>, q: Result<Query<StateQuery>, QueryR
     let lab = find_lab(&st, &q.session)?;
     let view = ViewOpts { samples: q.samples, signals: q.signals, bram: q.bram };
     let bench = lab.bench.clone().lock_owned().await;
-    st.quick.run(move || Encoded::new(&view.state(&bench))).await?
+    st.quick.run(move || Encoded::new(&view.state(lab.design, &bench))).await?
 }
 
 async fn sim_vcd(
