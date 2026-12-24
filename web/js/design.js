@@ -2,12 +2,66 @@
 
 import * as api from './api.js';
 import {
-  currentSource, deviceById, emit, fingerprint, isEdited, joined, save, saveNetlist, setNetlist, setReport, sourceKey, state,
+  currentExample, currentSource, deviceById, emit, fingerprint, isEdited, joined, save, saveNetlist, setNetlist, setReport, sourceKey, state,
 } from './store.js';
 import { enqueue, refresh, reportFailure, setAuto, setInputs } from './sim.js';
 import { announce, confirmDialog, dismissNotice, notice } from './ui.js';
 
 const MAX_FILE = 18 * 1024 * 1024;
+
+/** Errores que solo se deben a que los pines nombran puertos que el diseño no tiene (o tiene de otra forma). */
+const PORT_MISMATCH = new Set(['PCF_UNKNOWN_PORT', 'PCF_DIRECTION', 'PCF_WIDTH']);
+
+/** Los pines de `source` siguen siendo, sin tocar, los del ejemplo cargado. */
+const hasExamplePins = (source) => {
+  const example = currentExample();
+  return example !== undefined && !state.pcfTouched && source.pcf === example.pcf && source.pcf === state.pcf;
+};
+
+/**
+ * Sintetiza `source`. Si falla porque alguien ha escrito su propio Verilog sobre un ejemplo y los pines
+ * eran los de ese ejemplo, los quita y repite: el servidor los asigna por el nombre de los puertos.
+ */
+async function compile(source) {
+  try {
+    return { report: await api.post('/synthesize', source), source };
+  } catch (e) {
+    if (!(e instanceof api.ApiError) || !e.diagnostics.some((d) => PORT_MISMATCH.has(d.code)) || !hasExamplePins(source)) throw e;
+    state.pcf = '';
+    changed();
+    emit('replaced');
+    notice('pins', {
+      text: `Tu código no tiene los mismos puertos que el ejemplo «${currentExample().title}», así que se han quitado los pines de ese ejemplo: ahora se asignan solos, por el nombre de cada puerto.`,
+      action: 'Ver los pines', onAction: showPins,
+    });
+    const unpinned = { ...source, pcf: '' };
+    return { report: await api.post('/synthesize', unpinned), source: unpinned };
+  }
+}
+
+function showPins() {
+  state.layout.leftOpen = true;
+  emit('layout');
+  state.leftTab = 'pcf';
+  emit('tab');
+}
+
+/** Puertos sin conectar porque los pines siguen siendo los del ejemplo: se ofrece asignarlos, no se hace solo. */
+function offerAutoPins(report, source) {
+  if (source.source === currentExample()?.verilog || !hasExamplePins(source)) return;
+  const free = report.diagnostics.filter((d) => d.code === 'PCF_UNCONSTRAINED').length;
+  if (free === 0) return;
+  notice('pins', {
+    kind: 'warning',
+    text: `${free === 1 ? 'Un puerto de tu código se ha quedado' : `${free} puertos de tu código se han quedado`} sin pin, porque los pines siguen siendo los del ejemplo «${currentExample().title}».`,
+    action: 'Asignar pines automáticamente',
+    onAction: () => {
+      editPcf('');
+      emit('replaced');
+      return synthesize();
+    },
+  });
+}
 
 export async function synthesize() {
   if (state.busy) return;
@@ -16,18 +70,19 @@ export async function synthesize() {
     notice('sim', { kind: 'warning', text: `Vuelve a importar «${state.netlist.name}»: es demasiado grande para conservarla en el navegador.` });
     return;
   }
-  const key = sourceKey();
   const keep = state.report && state.inputs.switches;
   setAuto(false);
   state.busy = true;
   emit('busy');
   try {
     await enqueue(async () => {
-      const report = await api.post('/synthesize', source);
+      dismissNotice('pins');
+      const { report, source: used } = await compile(source);
       dismissNotice('sim');
       state.failure = null;
       state.inputs = { switches: 0, buttons: 0, reset: false };
-      setReport(report, key);
+      setReport(report, sourceKey(used));
+      offerAutoPins(report, used);
       state.sim = null;
       emit('design');
       emit('inputs');
@@ -83,11 +138,13 @@ const mayDiscard = async (what) =>
 function replaceCode(code, pcf, exampleId) {
   state.code = code;
   state.pcf = pcf;
+  state.pcfTouched = false;
   state.baseline = joined(code, pcf);
   state.exampleId = exampleId;
   state.failure = null;
   state.inputs = { ...state.inputs, switches: 0 };
   setNetlist(null);
+  dismissNotice('pins');
   state.leftTab = 'verilog';
   changed();
   emit('replaced');
@@ -120,11 +177,13 @@ export function editCode(text) {
 }
 
 export function editPcf(text) {
+  dismissNotice('pins');
   if (state.netlist) {
     state.netlist.pcf = text;
     saveNetlist();
   } else {
     state.pcf = text;
+    state.pcfTouched = true;
   }
   changed();
 }

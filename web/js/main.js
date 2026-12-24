@@ -4,12 +4,13 @@ import * as api from './api.js';
 import { boardView } from './board.js';
 import { chipView } from './chip.js';
 import { collapseButton, mountColumns } from './columns.js';
+import { fileOf } from './diagnostics.js';
 import { importFile, loadExample, resume, synthesize } from './design.js';
 import { programView } from './program.js';
 import { mountReport } from './report.js';
 import { configure, refresh, reportFailure } from './sim.js';
-import { mountSources } from './sources.js';
-import { deviceById, emit, isDirty, on, restore, save, state } from './store.js';
+import { goToDiagnostic, hasPlace, mountSources } from './sources.js';
+import { diagnostics, emit, isDirty, on, restore, save, state } from './store.js';
 import { mountTopbar } from './topbar.js';
 import { h, icon, notice, Tabs } from './ui.js';
 import { wavesView } from './waves.js';
@@ -36,20 +37,31 @@ function mountCentre(root) {
   tabs.select(state.centreTab);
 }
 
-/** Deja claro que lo mostrado no corresponde al código actual. */
+/** Deja claro que lo mostrado no corresponde al código actual y, si la síntesis ha fallado, por qué. */
 function staleStrip() {
-  const text = h('span', { class: 'text' });
-  const strip = h('div', { class: 'strip warning', hidden: true }, icon('warning'), text);
+  const strip = h('div', { class: 'strip', hidden: true });
   const update = () => {
-    const r = state.report;
-    const visible = r && !state.busy && (state.failure || isDirty());
-    strip.hidden = !visible;
-    if (!visible) return;
-    const shown = `«${r.name}» en ${r.device.name}`;
-    strip.classList.toggle('error', state.failure !== null);
-    if (state.failure?.utilization) text.textContent = `No cabe en ${deviceById(state.failure.deviceId).name}. En la placa sigue el diseño anterior, ${shown}.`;
-    else if (state.failure) text.textContent = `La síntesis ha fallado. Se muestra el diseño anterior, ${shown}.`;
-    else text.textContent = `Cambios sin sintetizar. Se muestra el último diseño sintetizado, ${shown}.`;
+    const { report: r, failure } = state;
+    strip.hidden = state.busy || !(failure || isDirty());
+    if (strip.hidden) return;
+    strip.className = `strip ${failure ? 'error' : 'warning'}`;
+    const shown = r && `«${r.name}» en ${r.device.name}`;
+    const text = h('div', { class: 'text' });
+    strip.replaceChildren(icon(failure ? 'error' : 'warning'), text);
+    if (!failure) {
+      text.append(`Cambios sin sintetizar. Se muestra el último diseño sintetizado, ${shown}.`);
+      return;
+    }
+    const errors = diagnostics().filter((d) => d.severity === 'error');
+    const others = errors.length > 1 ? ` (y ${errors.length - 1} ${errors.length === 2 ? 'error' : 'errores'} más)` : '';
+    text.append(
+      h('p', { class: 'reason' }, !failure.utilization && h('b', {}, 'La síntesis ha fallado: '), `${errors[0]?.message ?? failure.message}${others}`),
+      shown ? h('p', { class: 'muted' }, `Se muestra el diseño anterior, ${shown}.`) : '',
+    );
+    if (errors[0] && hasPlace(errors[0])) {
+      const place = `${fileOf(errors[0]) === 'pcf' ? 'Pines' : 'Verilog'}, línea ${errors[0].line}`;
+      strip.append(h('button', { type: 'button', class: 'btn small', title: 'Abrir el fichero en el error', onclick: () => goToDiagnostic(errors[0]) }, place));
+    }
   };
   on('design busy source', update);
   return strip;

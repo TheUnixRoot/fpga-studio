@@ -14,6 +14,8 @@ export const state = {
   // Fuente en edición
   code: '',
   pcf: '',
+  /** El usuario ha tocado los pines: dejan de considerarse los del ejemplo aunque coincidan. */
+  pcfTouched: false,
   /** Texto de partida (`code` + `pcf`), para saber si el usuario ha editado algo. */
   baseline: '',
   exampleId: null,
@@ -57,7 +59,7 @@ export function emit(topic) {
   for (const fn of listeners.get(topic) ?? []) fn();
 }
 
-const PERSISTED = ['code', 'pcf', 'baseline', 'exampleId', 'deviceId', 'asm', 'leftTab', 'centreTab', 'layout', 'hz'];
+const PERSISTED = ['code', 'pcf', 'pcfTouched', 'baseline', 'exampleId', 'deviceId', 'asm', 'leftTab', 'centreTab', 'layout', 'hz'];
 
 /** Devuelve `false` si no había nada guardado (primera visita). */
 export function restore() {
@@ -138,8 +140,7 @@ export function fingerprint(parts) {
 }
 
 /** Huella del fuente en edición; la de una netlist (que puede ser enorme) se calcula al importarla. */
-export function sourceKey() {
-  const s = currentSource();
+export function sourceKey(s = currentSource()) {
   return fingerprint([s.kind, s.device_id, s.pcf, state.netlist ? state.netlist.hash : s.source]);
 }
 
@@ -148,5 +149,11 @@ export const joined = (code, pcf) => `${code}\u0000${pcf}`;
 export const isEdited = () => state.code.trim() !== '' && joined(state.code, state.pcf) !== state.baseline;
 export const deviceById = (id) => state.devices.find((d) => d.id === id);
 
-/** Diagnósticos de la última síntesis, haya funcionado o no. */
-export const diagnostics = () => (state.failure ?? state.report)?.diagnostics ?? [];
+/** Ejemplo del que procede el diseño en edición, o `undefined`. */
+export const currentExample = () => (state.netlist ? undefined : state.examples.find((e) => e.id === state.exampleId));
+
+const GRAVITY = { error: 0, warning: 1, info: 2 };
+
+/** Diagnósticos de la última síntesis, haya funcionado o no, con los más graves delante. */
+export const diagnostics = () =>
+  ((state.failure ?? state.report)?.diagnostics ?? []).toSorted((a, b) => GRAVITY[a.severity] - GRAVITY[b.severity]);
