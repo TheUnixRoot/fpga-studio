@@ -56,6 +56,15 @@ const GOLDEN: &[(&str, u64)] = &[
     ("puertos", 0x4a54_8a45_2247_93f5),
     ("casos", 0xfaa1_4526_a404_e55b),
     ("parcial", 0xc7dd_71f9_8b9d_f89b),
+    ("gcd", 0xb240_9f92_c36b_9c0f),
+    ("sdiv", 0x402a_4714_0cf6_89de),
+    ("regs4r", 0xb0b2_fb7b_459c_b3c2),
+    ("be512", 0x892d_42a9_4b54_c8af),
+    ("regmem", 0x769b_f613_efb2_c02d),
+    ("memsigno", 0x6225_e7ed_f727_717a),
+    ("latch2", 0x4951_a5a5_aa1c_5171),
+    ("conexiones", 0x1ff1_f0bb_1a71_08fb),
+    ("funcs", 0x40aa_0b19_ff4e_2a1b),
     ("azar0", 0x91f8_2ae7_362a_a47a),
     ("azar1", 0xf38b_0ce7_61e8_9d9f),
     ("azar2", 0x0e7e_451d_7225_4285),
@@ -147,7 +156,14 @@ fn check_probes(design: &Design, netlist: &Arc<Netlist>, name: &str) {
             sim.step().expect("ciclo");
         }
         for (i, s) in netlist.signals.iter().enumerate() {
-            assert_eq!(gate.signal(i), rtl.signal(&s.name), "{name}: sonda '{}' en el ciclo {cycle}", s.name);
+            // Las palabras de una memoria hecha con biestables son señales `memoria[palabra]` de la netlist.
+            let word = || {
+                let (memory, index) = s.name.strip_suffix(']')?.rsplit_once('[')?;
+                let words = rtl.read_memory(memory)?;
+                Some(Bits::from_u64(s.bits.len() as u32, *words.get(index.parse::<usize>().ok()?)?))
+            };
+            let want = rtl.signal(&s.name).or_else(word);
+            assert_eq!(gate.signal(i), want, "{name}: sonda '{}' en el ciclo {cycle}", s.name);
         }
     }
 }
