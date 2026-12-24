@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Puertas solicitadas (creadas o no). Acota el tiempo aunque el *hashing* estructural las comparta todas.
-const MAX_WORK: usize = 24_000_000;
+/// Un soft-core pide unas 10 000, y un `case` de 18 000 ramas que llena el fuente máximo, 2,5 millones.
+const MAX_WORK: usize = 12_000_000;
 /// Cota de la comprobación exhaustiva de [`Gates::is_unsat`].
 const UNSAT_MAX_INPUTS: usize = 12;
 const UNSAT_MAX_NODES: usize = 16_384;
@@ -87,7 +88,6 @@ impl Gates {
             eqs: HashMap::new(),
         }
     }
-    #[cfg(test)]
     pub fn work(&self) -> usize {
         self.work
     }

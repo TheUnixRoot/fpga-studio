@@ -51,6 +51,45 @@ fn long_chains_map_in_linear_time() {
     within(12, || assert_eq!(rejected(v), ["RESOURCE_OVERFLOW"]));
 }
 
+/// Cada memoria convertida en registros descubre otra: hasta nueve síntesis que comparten presupuesto.
+/// Con uno propio cada una, un diseño de 2 KB ocupaba la CPU más de medio minuto.
+#[test]
+fn memory_to_register_passes_share_the_work_budget() {
+    let design = |busy: u32| {
+        format!(
+            "module t(input clk, input [15:0] sw, output reg [15:0] led);
+               reg [3:0] a [0:15]; reg [3:0] b [0:15]; reg [3:0] q; reg [15:0] n; reg [1023:0] x, y; integer i;
+               always @(posedge clk) begin n <= n + 1; a[sw[3:0]] <= sw; a[n[3:0]] <= n; end
+               always @(posedge clk) begin
+                 q = a[sw[7:4]];
+                 if ((q[0] ^ q[1]) & q[2]) b[sw[3:0]] <= sw;
+                 if (((q[0] & q[1]) | (~q[0] & ~q[1])) & ~q[3]) b[n[3:0]] <= n;
+               end
+               always @(posedge clk) begin
+                 x = {{y[1007:0], sw}}; for (i = 0; i < {busy}; i = i + 1) x = x;
+                 y <= x; led <= b[sw[11:8]] ^ y[1023:1008];
+               end
+             endmodule"
+        )
+    };
+    let notes = build(&design(100), "", "lab4k").expect("cabe").diagnostics;
+    assert_eq!(notes.iter().filter(|d| d.code == "MEM_AS_REGS").count(), 2);
+    // Dos tercios del presupuesto en cada pasada.
+    within(10, || assert_eq!(rejected(&design(15_000)), ["TOO_LARGE"]));
+}
+
+/// Un divisor de 1024 bits entre constantes costaba milisegundos por operación.
+#[test]
+fn wide_constant_divisions_are_fast() {
+    let v = "module t(output [15:0] led);
+        function [1023:0] f(input integer n); integer i; begin
+          f = {1024{1'b1}}; for (i = 0; i < n; i = i + 1) f = ~(f / 1024'd3);
+        end endfunction
+        localparam [1023:0] K = f(1000000); assign led = K;
+        endmodule";
+    within(8, || assert_eq!(rejected(v), ["LIMIT"]));
+}
+
 #[test]
 fn thousands_of_signals_keep_the_trace_small() {
     let c = build(&many_signals(6000), "", "lab4k").expect("cabe de sobra");
