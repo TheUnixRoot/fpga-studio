@@ -40,10 +40,12 @@ const STEP_BUDGET: Duration = Duration::from_millis(1500);
 pub const MAX_BURST: u64 = 50_000;
 /// Tiempo máximo de simulación de una evaluación. Si se agota no hay nota: dependería de la carga del servidor.
 const GRADE_BUDGET: Duration = Duration::from_secs(40);
+/// Lo mismo si hay otras evaluaciones esperando hueco.
+const SHARED_GRADE_BUDGET: Duration = Duration::from_secs(12);
 /// Con otras simulaciones en cola el turno se acorta para que todas las placas avancen, hasta este mínimo.
 const MIN_STEP_BUDGET: Duration = Duration::from_millis(50);
-/// Peticiones en cola a partir de las que se responde «servidor saturado». Las de síntesis y evaluación son por hueco.
-const QUEUE_PER_SLOT: usize = 16;
+/// Peticiones en cola a partir de las que se responde «servidor saturado». La de síntesis es por hueco.
+const SYNTH_QUEUE_PER_SLOT: usize = 16;
 const MAX_SIM_QUEUE: usize = 256;
 
 pub struct AppState {
@@ -64,12 +66,12 @@ impl AppState {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         // Siempre queda un núcleo para las placas; el tope limita la memoria.
         let synths = cores.saturating_sub(1).clamp(1, 6);
-        let grades = (cores / 2).clamp(1, 4);
+        let grades = cores.saturating_sub(1).clamp(1, 4);
         AppState {
             sessions: Sessions::default(),
             bodies: Budget::default(),
-            synth: Pool::new(synths, synths * QUEUE_PER_SLOT),
-            grade: Pool::new(grades, grades * QUEUE_PER_SLOT),
+            synth: Pool::new(synths, synths * SYNTH_QUEUE_PER_SLOT),
+            grade: Pool::new(grades, MAX_SIM_QUEUE),
             step: Pool::new(cores.clamp(2, 8), MAX_SIM_QUEUE),
             quick: Pool::new(4, MAX_SIM_QUEUE),
         }
@@ -428,25 +430,26 @@ async fn grade(State(st): State<Shared>, Input(mut req, memory): Input<GradeReq,
     };
     let suite = suite.map_err(ApiError::bad)?;
     let gone = Gone(Arc::default());
-    let abandoned = gone.0.clone();
+    let (abandoned, st2) = (gone.0.clone(), st.clone());
     let job = move || {
         let _memory = memory;
         let started = Instant::now();
         let request = GradeRequest { source: &d.source, kind, pcf: &d.pcf, device, top: d.top(), options };
-        let mut end = None;
+        let mut simulating = None;
         // El plazo es para simular: empieza a contar cuando ya está compilado.
         let mut expired = false;
         let mut keep_going = || {
-            let end = *end.get_or_insert_with(|| Instant::now() + GRADE_BUDGET);
-            expired |= Instant::now() >= end || abandoned.load(Ordering::Relaxed);
+            let spent = simulating.get_or_insert_with(Instant::now).elapsed();
+            let budget = if st2.grade.has_queue() { SHARED_GRADE_BUDGET } else { GRADE_BUDGET };
+            expired |= spent >= budget || abandoned.load(Ordering::Relaxed);
             !expired
         };
         let report = grader::grade(&request, &suite, &mut keep_going)?;
         if expired {
             let msg = format!(
-                "La evaluación no ha terminado en {} s: no es una nota. Repite cuando el servidor esté menos cargado, \
+                "La evaluación no ha terminado tras {} s simulando: no es una nota. Repite cuando el servidor esté menos cargado, \
                  reduce los ciclos de la suite o usa la orden `fpga-studio grade`, que no tiene límite de tiempo",
-                GRADE_BUDGET.as_secs()
+                simulating.map_or(0, |s| s.elapsed().as_secs())
             );
             return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, msg));
         }

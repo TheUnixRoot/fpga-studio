@@ -74,13 +74,22 @@ Leer este fichero al empezar cualquier sesión y continuar desde el primer hito 
     convierte el resto en LUT4. El uso de DSP va en `Utilization::dsp`, fuera de `resources`: nunca desborda.
 22. **Cadenas que no caben** en columna: se parten en tramos de 16, 8 y 4 y, si aun así no caben, se compila sin ellas.
 23. **CDC** (`sta/cdc.rs`): dominio = fuente del reloj tras buffers e inversores. Solo se acepta un DFF que captura
-    directamente un registro y alimenta únicamente a otro DFF de su dominio.
+    un registro y alimenta únicamente a otro DFF de su dominio, con una LUT como mucho delante de cada uno (reset
+    síncrono, habilitación, inversión). La fuente de un reloj cuenta como lanzada por su propio dominio.
 24. **Evaluador** (`grader.rs`): solo JSON; se lee a mano para dar mensajes con prueba y paso y rechazar campos
     desconocidos. Cada prueba arranca de una placa recién configurada y puntúa todo o nada; aprobar exige además todas las
-    restricciones. Topes: 200 pruebas, 5000 pasos y 2 millones de ciclos por suite. `device` y `pcf` de la suite valen si
+    restricciones. Topes por suite: 200 pruebas, 5000 pasos, 20 000 comprobaciones y 2 millones de ciclos. `device` y `pcf` de la suite valen si
     no se indican otros. En la CLI, no caber en el chip es suspender (1); no compilar, un error de uso (2).
 25. **Periféricos en la API**: `vga_since` y `uart_since` (opcionales en `/api/sim/*`) dicen qué tiene ya el cliente; así
-    la imagen solo viaja si ha cambiado. `run-burst` sin `vga_since` usa la marca `dirty` del servidor.
+    la imagen solo viaja si ha cambiado. `vga_since` se compara con `revision` (escrituras + borrados). `run-burst` sin `vga_since` usa la marca `dirty` del servidor.
 26. **Interfaz v2**: el evaluador trabaja con el código del editor, no con el último diseño sintetizado; los pines y el
     chip de la suite ceden solo ante los que haya escrito la persona. El modo turbo pide una ráfaga por fotograma y se
     detiene al salir de «Placa virtual». Un ciclo que retrocede significa placa reiniciada: se vacían pantalla y terminal.
+27. **Medio ciclo** (`sta.rs`): cada lanzamiento y captura lleva su flanco `(fuente, bajada)`. Para los relojes con los dos
+    flancos hay dos pasadas más por reloj; del noveno en adelante, una pareja común y pesimista. `critical_path_ns` es el retardo real y `half_cycle` avisa de que la Fmax
+    sale del doble. Los relojes de fuentes distintas se analizan con el periodo completo.
+28. **Reintentos de `compile_with`**: sin DSP si con ellos aparece un `COMB_LOOP` (`DSP_LOOP`) y sin acarreo si solo sobran
+    LUT4 (`CARRY_OFF`). Si el reintento falla por otra causa, ese es el error que se muestra. Al desbordar, `suggested_device`
+    prueba lo mismo que haría `compile_with` en cada chip, y solo resintetiza si puede cambiar el resultado.
+29. **Evaluaciones en el servidor**: grupo de trabajo propio; si se agotan los 40 s (12 si otras esperan hueco) o el cliente se va, 503 y nunca una
+    nota. Las peticiones no usan `#[serde(flatten)]`: guardaría en memoria todos los campos desconocidos.

@@ -359,3 +359,29 @@ async fn unknown_fields_are_ignored_and_repeated_ones_rejected() {
     let (s, v) = post_raw(&app, "/api/sim/step", r#"{"cycles":1,"samples":null,"foo":[1]}"#.into()).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 }
+
+#[tokio::test]
+async fn a_request_is_an_object() {
+    let app = fpga_server::api::router();
+    ok(&app, "/api/synthesize", design("01_alu_8bit", json!({}))).await;
+    for uri in ["/api/sim/reset", "/api/sim/step", "/api/synthesize", "/api/grade", "/api/board/uart/send"] {
+        let (s, v) = post_raw(&app, uri, " [null, null, null, null, null, null, null]".into()).await;
+        assert!(s == StatusCode::BAD_REQUEST && v["error"].as_str().is_some_and(|e| e.contains("un objeto")), "{v}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_class_can_grade_at_once() {
+    let app = fpga_server::api::router();
+    let body = json!({ "source": example("01_alu_8bit").expect("ejemplo").verilog, "preset": "alu" });
+    let jobs: Vec<_> = (0..60)
+        .map(|_| {
+            let (app, body) = (app.clone(), body.clone());
+            tokio::spawn(async move { post(&app, "/api/grade", body).await })
+        })
+        .collect();
+    for job in jobs {
+        let (s, v) = job.await.expect("tarea");
+        assert_eq!((s, &v["approved"]), (StatusCode::OK, &json!(true)), "{v}");
+    }
+}

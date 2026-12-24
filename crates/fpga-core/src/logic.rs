@@ -92,6 +92,8 @@ pub struct LogicNet {
     deferred: usize,
     /// Productos construidos con puertas porque sus factores no caben en un DSP.
     pub wide_muls: usize,
+    /// Productos que podrían ir en un DSP, los haya disponibles o no.
+    pub products: usize,
     wire_info: HashMap<u32, (String, Loc)>,
 }
 
@@ -101,7 +103,7 @@ impl LogicNet {
     }
     /// Red vacía con los mismos recursos dedicados.
     fn like(other: &LogicNet) -> Self {
-        LogicNet { carry: other.carry, dsp: other.dsp, ..LogicNet::new() }
+        LogicNet { carry: other.carry, dsp: other.dsp, products: other.products, ..LogicNet::new() }
     }
     pub fn len(&self) -> usize {
         self.nodes.len()

@@ -6,7 +6,7 @@ import { hasExamplePins, loadExample } from './design.js';
 import { CodeEditor } from './editor.js';
 import { reportFailure } from './sim.js';
 import { currentSource, on, save, sourceKey, state } from './store.js';
-import { announce, confirmDialog, decimal, emptyState, faces, h, icon, integer, number, uid } from './ui.js';
+import { announce, confirmDialog, decimal, dismissNotice, emptyState, faces, h, icon, integer, notice, number, uid } from './ui.js';
 
 const OWN = 'propia';
 const TEMPLATE = `{
@@ -138,6 +138,8 @@ export function graderView() {
     }
     busy = runButton.disabled = true;
     runFaces.show(1);
+    dismissNotice('grade');
+    let online = true;
     const { text } = state.suite;
     const key = sourceKey(source);
     try {
@@ -152,7 +154,9 @@ export function graderView() {
       announce(`Evaluación terminada: ${report.score} de ${report.max_score} puntos`);
     } catch (e) {
       // Sin conexión, o un servidor saturado: ni el diseño ni la suite tienen la culpa.
-      if (!(e instanceof api.ApiError) || e.status >= 500) reportFailure(e, run);
+      online = e instanceof api.ApiError;
+      if (!online) reportFailure(e, run);
+      else if (e.status >= 500) notice('grade', { kind: 'error', text: e.message, action: 'Reintentar', onAction: run });
       else {
         last = null;
         const place = /línea (\d+), columna (\d+)/.exec(e.message);
@@ -169,6 +173,8 @@ export function graderView() {
       // Al desactivar el botón el navegador le quita el foco.
       if (document.activeElement === document.body) focused?.focus({ preventScroll: true });
       showStale();
+      // Si antes no había conexión, el aviso para reintentarlo ya se ha retirado.
+      if (online && presets.length === 0) load();
     }
   }
 
@@ -203,6 +209,7 @@ export function graderView() {
     const actions = pins && preset() ? [h('button', { type: 'button', class: 'btn', onclick: () => loadExample(preset().example) }, 'Abrir su ejemplo')] : [];
     if (pins) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'No encaja con los pines de esta suite: comprueba que tenga los mismos puertos que pide el enunciado.', ...actions));
     else if (fits) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'No cabe en el chip con el que se evalúa: el motivo está en la lista de problemas.'));
+    else if (errors.length && state.netlist) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'La netlist importada tiene errores: vuelve a generarla e impórtala de nuevo.'));
     else if (errors.length) results.replaceChildren(emptyState('error', 'El diseño no se puede evaluar', 'El código tiene errores: corrígelos en el editor de Verilog y vuelve a evaluar.'));
     else results.replaceChildren(emptyState('error', 'La suite no se puede ejecutar', tooBig ? 'La petición es demasiado grande: acorta la suite o el diseño.' : 'Corrige el JSON de la suite y vuelve a intentarlo.'));
   }
@@ -247,7 +254,7 @@ export function graderView() {
       t.error && h('p', { class: 'case-error' }, t.error),
       t.checks.length > 0 && h(
         'table',
-        {},
+        { class: t.checks.some((c) => c.cycle > 99_999) ? 'long' : '' },
         h('thead', {}, h('tr', {}, ['', 'Paso', 'Ciclo', 'Comprobación', 'Esperado', 'Obtenido'].map((x) => h('th', { scope: 'col' }, x)))),
         h('tbody', {}, t.checks.map((c) =>
           h(

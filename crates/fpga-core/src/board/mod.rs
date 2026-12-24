@@ -30,7 +30,7 @@ mod tests;
 pub mod uart;
 pub mod vga;
 
-pub use auto::{active_low_resets, auto_pcf, auto_pcf_with, stray_clocks};
+pub use auto::{active_low_resets, auto_pcf, auto_pcf_with, clock_notes};
 pub use pcf::{bind, parse_pcf, MissingPort, Pcf, PcfEntry, MAX_PCF_BYTES};
 
 use crate::netlist::{NetId, PortDir, NET1};

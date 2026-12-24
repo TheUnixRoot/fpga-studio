@@ -113,10 +113,11 @@ Son valores didácticos, del orden de una FPGA pequeña de bajo consumo; no desc
 El reloj objetivo (50 MHz si no se indica otro; de 0,1 a 1000 MHz) no cambia el circuito: es la meta con la que se le
 compara.
 
-- **Holgura de *setup*** = periodo − camino crítico. Si es negativa, el diseño no llega: `TIMING VIOLATION`.
+- **Holgura de *setup*** = periodo − camino crítico. Si es negativa, el diseño no llega: `TIMING VIOLATION`. Un camino
+  que sale en un flanco del reloj y se captura en el contrario (`posedge` → `negedge`) solo dispone de medio periodo.
 - **Holgura de *hold*** = camino más corto entre registros − 0,10 ns. Bajar la frecuencia no la arregla.
-- **CDC.** Se avisa cuando un registro de un reloj alimenta lógica de otro sin pasar antes por dos biestables seguidos
-  del reloj de destino. El simulador no reproduce la metaestabilidad: solo señala dónde puede aparecer.
+- **CDC.** Se avisa cuando un registro de un reloj, o el propio reloj usado como dato, llega a otro dominio sin pasar por
+  dos biestables seguidos del reloj de destino. Pueden llevar reset, habilitación o un inversor. El simulador no reproduce la metaestabilidad: solo señala dónde puede aparecer.
 
 En la API, `pll: {"clk_in_mhz": 12, "mul": 25, "div": 4}` calcula el objetivo como lo haría una PLL (75 MHz).
 
@@ -124,8 +125,9 @@ En la API, `pll: {"clk_in_mhz": 12, "mul": 25, "div": 4}` calcula el objetivo co
 
 Hay dos simuladores independientes. `BehavioralSim` interpreta el RTL y `GateSim` solo conoce la netlist de `LUT4`,
 `DFF`, `BRAM`, `DSP` y acarreos. Los tests les aplican los mismos estímulos y exigen que **todas las salidas coincidan bit
-a bit en cada ciclo**, en los diez ejemplos, con los bloques dedicados y sin ellos. Durante el desarrollo se han contrastado además con Icarus
-Verilog y Yosys sobre miles de diseños aleatorios; ninguno de los dos hace falta para compilar, probar o usar el programa.
+a bit en cada ciclo**, en los diez ejemplos, con los bloques dedicados y sin ellos. Durante el desarrollo se han contrastado
+además con Icarus Verilog y Yosys sobre miles de diseños aleatorios; ninguno de los dos hace falta para compilar, probar o
+usar el programa.
 
 ## Resultados medidos
 
@@ -353,7 +355,9 @@ El **Modo Turbo Display** ejecuta una ráfaga de ciclos por fotograma (4096 pint
 **Terminal UART.** Cada bit dura 8 ciclos de reloj si no se elige otra velocidad (de 2 a 65 535); el diseño debe usar la
 misma. Los bytes enviados esperan en una cola a que avance el reloj.
 
-Sin `.pcf`, los pines se asignan por el nombre de los puertos y se indica con una nota.
+Sin `.pcf`, los pines se asignan por el nombre de los puertos y se indica con una nota. `CLK` va al
+puerto que el diseño use como reloj; si hay varios, tiene preferencia el que además se llame así. Un segundo reloj acaba
+en un interruptor, con un aviso.
 
 ## Evaluador de prácticas
 
@@ -391,12 +395,14 @@ fpga-studio grade alu.v --suite preset:alu --json
 | Estímulos de un paso | `bram_program` con `isa` y `memory`, `reset`, `sw`, `btn`, `uart_rx_text`, `cycles` |
 | Comprobaciones de un paso | `expect_led` con `expect_led_mask`, `expect_seg`, `expect_uart_tx_contains`, `expect_vga_pixel` (`x`, `y`, `rgb`) |
 
-Cada prueba arranca en una placa recién configurada, y en cada paso el orden es siempre el de la tabla. Una prueba da todos
-sus puntos o ninguno. Para aprobar hay que superar todas las pruebas y todas las restricciones. Un campo mal escrito es un
-error, no se ignora. Límites: 200 pruebas y 2 millones de ciclos por suite.
+Cada prueba arranca en una placa recién configurada, y en cada paso el orden es siempre el de la tabla: los mandos cambian
+después del reset. `"expect_uart_tx_contains": ""` exige que no se haya transmitido nada y que la línea esté en reposo.
+Una prueba da todos sus puntos o ninguno. Para aprobar hay que superar todas las pruebas y todas las restricciones. Un campo mal escrito es un
+error, no se ignora. Límites por suite: 200 pruebas, 5000 pasos, 20 000 comprobaciones, 2 millones de ciclos y
+512 KB.
 
 El código de salida sirve para corregir en lote: **0** aprueba, **1** falla alguna prueba o restricción (o no cabe en el
-chip), **2** el Verilog no compila o la suite no es válida.
+chip), **2** el Verilog no compila, le faltan puertos que pide la suite o la suite no es válida.
 
 ## Línea de comandos
 
@@ -431,6 +437,10 @@ errores. Con `--json`, los errores también salen en JSON.
 | `POST /api/board/uart/send` | `text?`, `bytes?`, `uart_cycles_per_bit?` |
 | `GET /api/grade/presets` | Las suites incluidas |
 | `POST /api/grade` | `source`, `suite` o `preset`, y las opciones de `/api/synthesize` |
+
+Las rutas de `sim` aceptan además `samples`, `signals`, `bram`, `vga_since` y `uart_since`: qué debe llevar la respuesta. En
+`vga_since` va la `revision` de la última imagen recibida, para no repetirla. Una evaluación que agota el tiempo del
+servidor devuelve 503, nunca una nota.
 
 Todas las rutas de simulación y de la placa aceptan `session`: cada sesión es una placa independiente. Los errores devuelven
 `{"ok": false, "error": "…", "diagnostics": [{"severity", "code", "message", "line", "col"}]}`.

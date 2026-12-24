@@ -100,7 +100,9 @@ fn json_syntax(m: &str) -> Option<&'static str> {
         _ if m.starts_with("EOF while parsing") => {
             "el texto termina antes de tiempo: falta cerrar una lista, un objeto o unas comillas"
         }
-        _ if m.starts_with("control character") => "falta cerrar las comillas: un texto no puede ocupar varias líneas",
+        _ if m.starts_with("control character") => {
+            "hay un tabulador o un salto de línea dentro de un texto: cierra antes las comillas, o escribe \\t o \\n"
+        }
         "expected `:`" => "falta ':' detrás del nombre del campo",
         "expected `,` or `]`" => "falta una coma o el corchete de cierre ']'",
         "expected `,` or `}`" => "falta una coma o la llave de cierre '}'; los números en 0x o 0b van entre comillas",

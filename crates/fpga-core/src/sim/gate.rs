@@ -6,7 +6,7 @@ use crate::bits::Bits;
 use crate::design::limits::MAX_MEM_DEPTH;
 use crate::netlist::{CombCell, Driver, Dsp, NetId, Netlist, PortDir, NET0, NET1};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Nets admitidos (cota de memoria; el chip más grande usa unos pocos miles).
@@ -698,14 +698,24 @@ pub fn netlist_clock_ports(netlist: &Netlist) -> Result<Vec<String>, SimError> {
 }
 
 fn clock_ports_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<String> {
-    let trace = |roots: Vec<NetId>| -> HashSet<usize> {
+    let bits = clock_bits_of(nl, drivers).into_iter();
+    bits.filter(|&(p, _)| nl.ports[p].nets.len() == 1).map(|(p, _)| nl.ports[p].name.clone()).collect()
+}
+
+/// Como [`netlist_clock_ports`], con los bits de los puertos vectoriales: `(puerto, bit)`, en orden.
+pub(crate) fn netlist_clock_bits(netlist: &Netlist) -> Vec<(usize, usize)> {
+    netlist.drivers().map(|d| clock_bits_of(netlist, &d)).unwrap_or_default()
+}
+
+fn clock_bits_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<(usize, usize)> {
+    let trace = |roots: Vec<NetId>| -> BTreeSet<(usize, usize)> {
         let mut seen = HashSet::new();
-        let mut found = HashSet::new();
+        let mut found = BTreeSet::new();
         for mut net in roots {
             while seen.insert(net) {
                 match drivers[net as usize] {
-                    Some(Driver::Input { port, .. }) if nl.ports[port].nets.len() == 1 => {
-                        found.insert(port);
+                    Some(Driver::Input { port, bit }) => {
+                        found.insert((port, bit));
                     }
                     Some(Driver::Lut(l)) if !nl.luts[l].latch => {
                         if let Some(src) = nl.luts[l].single_input() {
@@ -724,6 +734,5 @@ fn clock_ports_of(nl: &Netlist, drivers: &[Option<Driver>]) -> Vec<String> {
     let products = nl.dsps.iter().filter_map(|d| d.clk);
     let clocks = trace(ffs.chain(reads).chain(writes).chain(products).collect());
     let resets = trace(nl.dffs.iter().filter_map(|d| d.rst).chain(nl.dsps.iter().filter_map(|d| d.rst)).collect());
-    let is_clock = |i: &usize| clocks.contains(i) && !resets.contains(i);
-    (0..nl.ports.len()).filter(is_clock).map(|i| nl.ports[i].name.clone()).collect()
+    clocks.difference(&resets).copied().collect()
 }

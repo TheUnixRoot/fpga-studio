@@ -1,7 +1,8 @@
 //! Restricciones de pines generadas a partir de los nombres de los puertos.
 
 use super::pcf::bit_ranges;
-use super::{quote, BoardPin, BANKS, SINGLES};
+use super::{quote, BoardPin, PinMap, BANKS, SINGLES};
+use crate::error::{Diagnostic, Loc, Stage};
 use crate::netlist::{PortDir, TopPort};
 
 /// Función que sugiere el nombre de un puerto.
@@ -60,7 +61,7 @@ fn guess_role(port: &TopPort) -> Role {
                 Role::Other
             } else if single && (starts(&["rst", "reset"]) || n.ends_with("rst") || n.ends_with("reset")) {
                 Role::Reset
-            } else if starts(&["btn", "button", "boton", "key", "push"]) {
+            } else if starts(&["btn", "button", "boton", "key", "push", "puls", "press", "tecla", "peaton"]) {
                 Role::Button
             } else if starts(&["sw", "interruptor"]) {
                 Role::Switch
@@ -118,33 +119,59 @@ pub fn auto_pcf(ports: &[TopPort]) -> String {
     auto_pcf_with(ports, &[])
 }
 
-/// Función de cada puerto. Si ninguno se llama como un reloj, lo es el primero de `clocks` con un nombre neutro.
-fn port_roles(ports: &[TopPort], clocks: &[String]) -> Vec<Role> {
+/// Función de cada puerto. Si se sabe qué bits `(puerto, bit)` usa el diseño como reloj, `CLK` es para el primero que
+/// además se llame así o, a falta de él, para el primero con un nombre neutro; un `clk_en` no se lo quita.
+fn port_roles(ports: &[TopPort], clocks: &[(usize, usize)]) -> Vec<Role> {
     let mut roles: Vec<Role> = ports.iter().map(guess_role).collect();
-    if !roles.contains(&Role::Clock) {
-        let neutral = |(p, r): (&TopPort, &Role)| {
-            *r == Role::Other && p.dir == PortDir::Input && p.nets.len() == 1 && clocks.contains(&p.name)
-        };
-        if let Some(i) = ports.iter().zip(&roles).position(neutral) {
-            roles[i] = Role::Clock;
+    let is_clock = |i: &usize| ports[*i].nets.len() == 1 && clocks.contains(&(*i, 0));
+    let candidates = (0..ports.len()).filter(is_clock).filter(|&i| matches!(roles[i], Role::Clock | Role::Other));
+    if let Some(main) = candidates.min_by_key(|&i| roles[i] != Role::Clock) {
+        for (i, role) in roles.iter_mut().enumerate().filter(|(_, r)| **r == Role::Clock) {
+            if !is_clock(&i) {
+                *role = Role::Other;
+            }
         }
+        roles[main] = Role::Clock;
     }
     roles
 }
 
-/// Puertos de `clocks` que [`auto_pcf_with`] no puede llevar a `CLK` porque ya lo ocupa otro. No incluye los que se
-/// llaman como un mando: un pulsador puede ser un reloj manual.
-pub fn stray_clocks(ports: &[TopPort], clocks: &[String]) -> Vec<usize> {
-    let roles = port_roles(ports, clocks);
-    let main = roles.iter().position(|&r| r == Role::Clock);
-    let stray = |i: &usize| {
-        Some(*i) != main && clocks.contains(&ports[*i].name) && matches!(roles[*i], Role::Clock | Role::Other)
-    };
-    (0..ports.len()).filter(stray).collect()
+/// Avisos sobre los relojes `clocks` de un diseño con los pines de [`auto_pcf_with`]: los que se han quedado sin `CLK` y
+/// el que lo ha recibido sin llamarse como un reloj. De los que se llaman como un mando no se dice nada: un pulsador
+/// puede ser un reloj manual.
+pub fn clock_notes(ports: &[TopPort], clocks: &[(usize, usize)], pins: &PinMap) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for &(i, bit) in clocks {
+        let (port, role) = (&ports[i], guess_role(&ports[i]));
+        let (Some(pin), Role::Clock | Role::Other) = (pins.pin_of(i, bit), role) else { continue };
+        let single = port.nets.len() == 1;
+        let name = if single { quote(&port.name) } else { quote(&format!("{}[{bit}]", port.name)) };
+        out.push(match (pin, role) {
+            (BoardPin::Clk, Role::Clock) => continue,
+            (BoardPin::Clk, _) => Diagnostic::info(
+                Stage::Pcf,
+                "CLOCK_AUTO",
+                format!(
+                    "'{name}' se usa como reloj y se ha conectado a CLK. Si es un pulsador, asígnalo a BTN[0] en el .pcf"
+                ),
+                Loc::default(),
+            ),
+            _ => Diagnostic::warning(
+                Stage::Pcf,
+                "CLOCK_PIN",
+                format!(
+                    "'{name}' es un reloj, pero se ha asignado a {pin}: solo avanzará al mover ese mando. Para que lo \
+                     mueva el reloj de la placa, ponlo en CLK en el .pcf"
+                ),
+                Loc::default(),
+            ),
+        });
+    }
+    out
 }
 
-/// Como [`auto_pcf`], sabiendo qué puertos usa el diseño como reloj.
-pub fn auto_pcf_with(ports: &[TopPort], clocks: &[String]) -> String {
+/// Como [`auto_pcf`], sabiendo qué bits `(puerto, bit)` usa el diseño como reloj.
+pub fn auto_pcf_with(ports: &[TopPort], clocks: &[(usize, usize)]) -> String {
     let mut free = FreePins::new();
     let mut slots: Vec<Vec<Option<BoardPin>>> = ports.iter().map(|p| vec![None; p.nets.len()]).collect();
     let mut roles = port_roles(ports, clocks);

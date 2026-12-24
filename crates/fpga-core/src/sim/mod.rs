@@ -24,6 +24,7 @@ mod tests;
 
 pub use behavioral::{design_clock_ports, BehavioralSim};
 pub use equivalence::{check_equivalence, EquivalenceMismatch, EquivalenceReport, Phase};
+pub(crate) use gate::netlist_clock_bits;
 pub use gate::{netlist_clock_ports, Activity, GateSim};
 pub use trace::{Trace, TraceSignal, TraceWindow};
 

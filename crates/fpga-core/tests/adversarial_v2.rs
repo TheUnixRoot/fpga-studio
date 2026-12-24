@@ -200,3 +200,125 @@ fn an_edge_on_an_expression_is_explained() {
         assert!(e.diagnostics.iter().any(|d| d.code == "INVALID_SEQ" && d.message.contains(want)), "{e:?}");
     }
 }
+
+/// `n` relojes con los dos flancos y un camino largo de medio ciclo en el último.
+#[test]
+fn half_cycle_paths_are_found_with_any_number_of_clocks() {
+    let fmax = |n: usize, long: usize| {
+        let mut s = format!("module m(input [{}:0] c, input [7:0] d, output reg [{}:0] q);\n", n - 1, n - 1);
+        for i in 0..n {
+            let f =
+                if i == long { "a{i}*a{i}*a{i} + (a{i} << 3)".replace("{i}", &i.to_string()) } else { format!("a{i}") };
+            let _ = writeln!(
+                s,
+                "reg [7:0] a{i}; always @(posedge c[{i}]) a{i} <= d + {i}; wire [7:0] w{i} = {f};
+                 always @(negedge c[{i}]) q[{i}] <= ^w{i};"
+            );
+        }
+        let options = FlowOptions { use_dsp: false, ..FlowOptions::default() };
+        let t = flow_pcf(&(s + "endmodule"), "edu1k", "", options).expect("compila").timing;
+        assert!(t.half_cycle, "{n} relojes");
+        assert!((t.fmax_mhz.expect("hay camino") * 2.0 * t.critical_path_ns - 1000.0).abs() < 1e-6);
+    };
+    fmax(3, 2);
+    fmax(12, 11);
+}
+
+#[test]
+fn slack_counts_every_path_of_an_endpoint() {
+    // A `y` llegan un camino largo de periodo entero y otro corto de medio.
+    let src = "module t(input clk, input [15:0] sw, output reg y); reg [15:0] p; reg n;
+        always @(posedge clk) p <= sw; always @(negedge clk) n <= sw[0];
+        wire [15:0] x = p / {8'd0, p[7:0] | 8'd1}; always @(posedge clk) y <= (^x) ^ n; endmodule";
+    let o = FlowOptions { target_freq_mhz: 1.0, ..FlowOptions::default() };
+    let t = flow_pcf(src, "edu1k", "", o).expect("compila").timing;
+    assert!(!t.half_cycle && t.setup_slack_ns.is_some_and(|s| s < 500.0), "{:?}", t.setup_slack_ns);
+    assert!(t.worst_endpoints.iter().any(|e| Some(e.setup_slack_ns) == t.setup_slack_ns));
+}
+
+#[test]
+fn a_raw_crossing_next_to_its_synchroniser_is_reported() {
+    for body in [
+        "always @(posedge clkb) begin m <= a; n <= a & ~m; q <= n; end",
+        "always @(posedge clkb) begin m <= a; n <= m ^ a2; q <= n; end",
+    ] {
+        assert!(cdc(body).1 > 0, "{body}");
+    }
+    let src = |clock: &str| {
+        format!(
+            "module t(input clk, input clkb, input p, input p2, output z, output reg q); reg a, a2, m, k;
+             always @(posedge clk) begin a <= p; a2 <= p2; end wire c = a ^ a2; assign z = k;
+             always @(posedge clkb) begin m <= c; q <= m; end always @(posedge {clock}) k <= ~k; endmodule"
+        )
+    };
+    // Que una XOR sirva también de reloj no la convierte en la salida de un registro.
+    for clock in ["clk", "c"] {
+        assert!(flow(&src(clock), "tiny256").expect("compila").timing.cdc.unsafe_crossings > 0, "{clock}");
+    }
+    // Un inversor compartido no estropea el sincronizador.
+    let shared = "module t(input clk, input clkb, input p, output zz, output reg q); reg a, m;
+        always @(posedge clk) a <= p; assign zz = ~a; always @(posedge clkb) begin m <= ~a; q <= m; end endmodule";
+    let t = flow(shared, "tiny256").expect("compila").timing.cdc;
+    assert_eq!((t.synchronized, t.unsafe_crossings), (1, 0));
+}
+
+fn codes(e: &FlowError) -> Vec<&str> {
+    e.diagnostics.iter().filter(|d| d.is_error()).map(|d| d.code.as_str()).collect()
+}
+
+/// `n` comparaciones con constantes: con acarreo gastan bastantes más LUT4.
+fn comparisons(n: usize) -> String {
+    format!(
+        "module t(input clk, input d, output led); reg [31:0] s; always @(posedge clk) s <= {{s[30:0], d}};
+         wire [{0}:0] w; genvar i; generate for (i = 0; i < {n}; i = i + 1) begin : g
+         assign w[i] = (s ^ (s << (i % 31))) < 32'h9e3779b1 - i * 32'd1234567; end endgenerate
+         assign led = ^w; endmodule",
+        n - 1
+    )
+}
+
+#[test]
+fn retries_report_the_real_error() {
+    let looped = "module t(input [15:0] sw, output [7:0] led); wire [15:0] p;
+        assign p = {p[3:0], sw[3:0]} * {4'd3, sw[7:4]}; assign led = p[7:0]; endmodule";
+    let e = flow_pcf(looped, "edu1k", "set_io led[7:0] LEDD[7:0]", FlowOptions::default()).expect_err("pin erróneo");
+    assert_eq!(codes(&e)[0], "PCF_UNKNOWN_PIN", "{e:?}");
+    assert!(!codes(&e).contains(&"COMB_LOOP"));
+    let real = "module t(input [7:0] a, output [15:0] p); assign p = a * p[7:0]; endmodule";
+    assert_eq!(codes(&flow(real, "edu1k").expect_err("bucle")), ["COMB_LOOP"]);
+}
+
+#[test]
+fn the_suggestion_tries_what_the_other_chip_would_do() {
+    for n in [40, 80, 120, 200] {
+        let src = comparisons(n);
+        for chip in ["tiny256", "edu1k"] {
+            let Err(e) = flow(&src, chip) else { continue };
+            assert_eq!(codes(&e), ["RESOURCE_OVERFLOW"], "{n} en {chip}");
+            let want = ["tiny256", "edu1k", "lab4k"].into_iter().find(|&d| flow(&src, d).is_ok());
+            assert_eq!(e.suggested_device.map(|d| d.id), want, "{n} en {chip}");
+        }
+    }
+}
+
+#[test]
+fn enables_and_buttons_are_not_the_board_clock() {
+    let gated = |clk: &str| {
+        format!(
+            "module t(input clk_en, input {clk}, output reg [7:0] led);
+             always @(posedge {clk}) if (clk_en) led <= led + 1; endmodule"
+        )
+    };
+    for clk in ["clk", "osc"] {
+        let (_, c) = count(&gated(clk), "", 1);
+        assert!(c.pcf.contains(&format!("set_io {clk} CLK")) && c.pcf.contains("set_io clk_en SW[0]"), "{}", c.pcf);
+        assert_eq!((has(&c, "CLOCK_PIN"), has(&c, "CLOCK_AUTO")), (false, clk == "osc"));
+    }
+    let button = "module t(input pulsador, output reg [7:0] led); always @(posedge pulsador) led <= led + 1; endmodule";
+    let (led, c) = count(button, "", 9);
+    assert!(led == 0 && c.pcf.contains("set_io pulsador BTN[0]"), "{}", c.pcf);
+    // Un reloj dentro de un vector no se conecta solo, pero se avisa.
+    let vector = "module t(input [1:0] c, output reg [7:0] led); always @(posedge c[0]) led <= led + 1; endmodule";
+    let (_, c) = count(vector, "", 1);
+    assert!(c.diagnostics.iter().any(|d| d.code == "CLOCK_PIN" && d.message.contains("'c[0]'")), "{:?}", c.diagnostics);
+}

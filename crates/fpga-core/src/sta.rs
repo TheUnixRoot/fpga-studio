@@ -61,7 +61,7 @@ impl Pll {
 
 /// Extremos de captura incluidos en [`TimingReport::worst_endpoints`].
 const WORST_ENDPOINTS: usize = 10;
-/// Relojes en los que se analizan aparte los caminos de medio ciclo.
+/// Relojes cuyos caminos de medio ciclo se analizan uno a uno; los demás van juntos.
 const MAX_HALF_CYCLE: usize = 8;
 const NONE: u32 = u32::MAX;
 
@@ -354,8 +354,10 @@ impl<'a> TimingGraph<'a> {
         worst.is_finite().then_some(worst)
     }
 
-    /// Relojes con elementos en los dos flancos, los [`MAX_HALF_CYCLE`] primeros.
-    fn two_edged(&self) -> Vec<NetId> {
+    /// Relojes con elementos en los dos flancos, repartidos en grupos. Los [`MAX_HALF_CYCLE`] primeros van solos y el
+    /// resto en uno común, donde los caminos entre relojes distintos cuentan también como de medio ciclo: se puede ser
+    /// pesimista, nunca optimista.
+    fn two_edged(&self) -> Vec<HashSet<NetId>> {
         let edges = || {
             let stored = self.nodes.iter().filter_map(|n| n.stored);
             self.launches
@@ -365,10 +367,15 @@ impl<'a> TimingGraph<'a> {
                 .chain(self.endpoints.iter().filter_map(|e| e.edge))
         };
         let fall: HashSet<NetId> = edges().filter(|e| e.1).map(|e| e.0).collect();
-        let mut out = Vec::new();
-        for (clk, _) in edges().filter(|e| !e.1) {
-            if out.len() < MAX_HALF_CYCLE && fall.contains(&clk) && !out.contains(&clk) {
-                out.push(clk);
+        let mut seen = HashSet::new();
+        let mut out: Vec<HashSet<NetId>> = Vec::new();
+        for (clk, _) in edges().filter(|e| !e.1 && fall.contains(&e.0)) {
+            if !seen.insert(clk) {
+                continue;
+            }
+            match out.get_mut(MAX_HALF_CYCLE) {
+                Some(rest) => rest.extend([clk]),
+                None => out.push(HashSet::from([clk])),
             }
         }
         out
@@ -485,6 +492,8 @@ struct End {
     arrival: f64,
     endpoint: usize,
     pass: usize,
+    /// Menor holgura de todos los caminos que llegan al extremo.
+    setup_slack: f64,
 }
 
 impl End {
@@ -534,19 +543,27 @@ pub fn analyze_with(
     // Dos pasadas separadas (registros / entradas) para conocer el tipo exacto de cada camino.
     let mut passes = vec![(None, g.arrivals(&delay, true, false)), (None, g.arrivals(&delay, false, true))];
     // Y una por flanco de los relojes que usan los dos: de un flanco al contrario solo hay medio periodo.
-    for edge in g.two_edged().into_iter().flat_map(|clk| [(clk, false), (clk, true)]) {
-        let arr = g.arrivals_from(&delay, |l| l.edge == Some(edge), |e| e == edge);
-        passes.push((Some((edge.0, !edge.1)), arr));
+    let two_edged = g.two_edged();
+    for (clocks, fall) in two_edged.iter().flat_map(|c| [(c, false), (c, true)]) {
+        let launched = |e: Edge| e.1 == fall && clocks.contains(&e.0);
+        let arr = g.arrivals_from(&delay, |l| l.edge.is_some_and(launched), launched);
+        passes.push((Some((clocks, !fall)), arr));
     }
     let mut ends: Vec<End> = Vec::new();
     let mut reg2reg = f64::NEG_INFINITY;
     for (i, e) in g.endpoints.iter().enumerate() {
         let mut worst: Option<End> = None;
+        let mut slack = f64::MAX;
         for (pass, (capture, arr)) in passes.iter().enumerate() {
-            if capture.is_some() && *capture != e.edge {
+            if capture.is_some_and(|(clocks, fall)| !e.edge.is_some_and(|e| e.1 == fall && clocks.contains(&e.0))) {
                 continue;
             }
-            let end = End { arrival: g.endpoint_arrival(e, arr, &delay), endpoint: i, pass };
+            let end = End { arrival: g.endpoint_arrival(e, arr, &delay), endpoint: i, pass, setup_slack: f64::MAX };
+            // El camino que exige más periodo no es siempre el que tiene menos holgura: uno de medio ciclo la pierde al
+            // doble de velocidad.
+            if end.arrival.is_finite() {
+                slack = slack.min(end.slack(target_period_ns));
+            }
             if e.reg && end.starts_in_reg() {
                 reg2reg = reg2reg.max(end.period());
             }
@@ -554,7 +571,7 @@ pub fn analyze_with(
                 worst = Some(end);
             }
         }
-        ends.extend(worst);
+        ends.extend(worst.map(|w| End { setup_slack: slack, ..w }));
     }
     ends.sort_by(|a, b| b.period().total_cmp(&a.period()).then(a.endpoint.cmp(&b.endpoint)));
 
@@ -578,7 +595,7 @@ pub fn analyze_with(
         worst_endpoints: Vec::new(),
         target_freq_mhz: target_mhz,
         target_period_ns,
-        setup_slack_ns: ends.iter().map(|e| e.slack(target_period_ns)).min_by(f64::total_cmp),
+        setup_slack_ns: ends.iter().map(|e| e.setup_slack).min_by(f64::total_cmp),
         hold_slack_ns: g.shortest(&delay).map(|t| t - dm.t_hold),
         timing_met: true,
         status: "TIMING PASS",
@@ -600,7 +617,7 @@ pub fn analyze_with(
             path_kind,
             arrival_ns: end.arrival,
             slack_ns: worst.period() - end.period(),
-            setup_slack_ns: end.slack(target_period_ns),
+            setup_slack_ns: end.setup_slack,
         });
     }
 

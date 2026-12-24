@@ -46,6 +46,11 @@ impl Pool {
         (self.waiting.load(Ordering::Relaxed) / self.size) as u32
     }
 
+    /// Hay trabajos esperando hueco.
+    pub fn has_queue(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > 0
+    }
+
     /// Ejecuta trabajo de CPU fuera del reactor, esperando turno si el aforo está completo.
     pub async fn run<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Result<T, PoolError> {
         let permit = {

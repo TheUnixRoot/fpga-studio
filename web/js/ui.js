@@ -111,7 +111,11 @@ export const number = (n) => short.format(n);
 /** Con su signo siempre a la vista. */
 export const signed = (n, digits) => `${n < 0 ? '−' : '+'}${decimal(Math.abs(n), digits)}`;
 /** Holgura en ns; con más decimales si redondeada parecería cero. */
-export const slackNs = (n, digits) => `${signed(n, n !== 0 && Math.abs(n) < 0.5 * 10 ** -digits ? 4 : digits)} ns`;
+export const slackNs = (n, digits) => {
+  if (n === 0 || Math.abs(n) >= 0.5 * 10 ** -digits) return `${signed(n, digits)} ns`;
+  if (Math.abs(n) >= 0.00005) return `${signed(n, 4)} ns`;
+  return `${n < 0 ? '> ' : '< '}${signed(Math.sign(n) * 0.0001, 4)} ns`;
+};
 export const percent = (n) => `${n > 0 && n < 1 ? '<1' : Math.round(n)} %`;
 
 export function announce(text) {

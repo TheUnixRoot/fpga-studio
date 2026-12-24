@@ -67,15 +67,16 @@ impl LogicNet {
     /// Producto módulo `2^w` (`w == a.len() == b.len()`) en un bloque DSP. `None` si el producto no es para un
     /// DSP: algún factor es constante, de un solo bit o demasiado ancho.
     pub fn dsp_multiply(&mut self, a: &[Lit], b: &[Lit]) -> Option<Vec<Lit>> {
-        if self.dsp == 0 {
-            return None;
-        }
         let w = a.len();
         let (a, b) = (Factor::from_word(a), Factor::from_word(b));
         let suitable = |f: &Factor| (2..=DSP_WIDTH).contains(&f.bits.len()) && !f.is_const();
         if !suitable(&a) || !suitable(&b) {
             let variable = |f: &Factor| f.bits.len() > 1 && !f.is_const();
-            self.wide_muls += usize::from(variable(&a) && variable(&b));
+            self.wide_muls += usize::from(self.dsp > 0 && variable(&a) && variable(&b));
+            return None;
+        }
+        self.products += 1;
+        if self.dsp == 0 {
             return None;
         }
         // Orden canónico para que `a * b` y `b * a` compartan bloque.

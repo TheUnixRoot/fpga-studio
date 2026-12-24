@@ -152,15 +152,24 @@ pub(super) fn analyze(nl: &Netlist, drivers: &[Option<Driver>]) -> CdcReport {
         Some(Driver::Dff(_)) => true,
         Some(Driver::Dsp { dsp, .. }) => nl.dsps[dsp].clk.is_some(),
         Some(Driver::Bram { bram, port, .. }) => nl.brams[bram].read_ports[port].clk.is_some(),
-        _ => dom.clocks.contains(&n),
+        _ => is_input(n) && dom.clocks.contains(&n),
     };
     let foreign = |n: NetId, d: u8| reach[n as usize] & !(1 << d) != 0;
     let is_synchronizer = |i: usize| {
         let (f, d) = (&nl.dffs[i], dff_domain[i]);
+        // Un dato ajeno, o un biestable que acaba de capturar uno. Junto a otro de ellos se combinan bits que pueden
+        // llegar desfasados.
+        let unsettled = |n: NetId| {
+            foreign(n, d)
+                || matches!(drivers[n as usize], Some(Driver::Dff(k)) if k != i && foreign(nl.dffs[k].d, dff_domain[k]))
+        };
         let taken = match drivers[f.d as usize] {
             _ if launched_by_register(f.d) => true,
-            Some(Driver::Lut(l)) if !nl.luts[l].latch && sinks[f.d as usize] == 1 => {
-                let mut inputs = nl.luts[l].used_inputs().filter(|&n| foreign(n, d));
+            // Un inversor puede servir a más sitios: no añade pulsos espurios.
+            Some(Driver::Lut(l))
+                if !nl.luts[l].latch && (sinks[f.d as usize] == 1 || nl.luts[l].single_input().is_some()) =>
+            {
+                let mut inputs = nl.luts[l].used_inputs().filter(|&n| unsettled(n));
                 inputs.next().is_some_and(launched_by_register) && inputs.next().is_none()
             }
             _ => false,
@@ -171,10 +180,8 @@ pub(super) fn analyze(nl: &Netlist, drivers: &[Option<Driver>]) -> CdcReport {
         let mut next = direct.to_vec();
         for &l in luts {
             let out = nl.luts[l].output;
-            // Otra entrada recién capturada del dominio ajeno: se combinan dos bits que pueden llegar desfasados.
-            let fresh = nl.luts[l].used_inputs().any(|n| {
-                n != f.q && matches!(drivers[n as usize], Some(Driver::Dff(k)) if foreign(nl.dffs[k].d, dff_domain[k]))
-            });
+            // La LUT que lo alimenta a él, con la habilitación, ya se ha mirado.
+            let fresh = out != f.d && nl.luts[l].used_inputs().any(|n| n != f.q && unsettled(n));
             match dff_sinks.get(&out).map(Vec::as_slice) {
                 Some(&[j]) if sinks[out as usize] == 1 && !fresh => next.push(j),
                 _ => return false,

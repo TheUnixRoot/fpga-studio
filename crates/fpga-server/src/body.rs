@@ -56,6 +56,10 @@ impl<T: DeserializeOwned + Send + 'static, const MAX: usize> FromRequest<Shared>
             read_all(&mut body, MAX, length.unwrap_or(MAX), &st.bodies).await
         };
         let (bytes, permit) = timeout_at(end, read).await.unwrap_or_else(|_| Err(too_slow()))?;
+        // serde también rellena una petición con una lista, campo a campo: dependería del orden en que se declaran.
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
+            return Err(ApiError::bad("Petición JSON no válida: se esperaba un objeto { ... }, no una lista"));
+        }
         let parse = move || serde_json::from_slice(&bytes).map_err(|e| ApiError::bad(describe(&e)));
         let value = if permit.is_some() {
             tokio::task::spawn_blocking(parse).await.unwrap_or_else(|_| Err(ApiError::internal()))?
