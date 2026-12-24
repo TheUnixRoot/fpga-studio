@@ -1,0 +1,15 @@
+# Caja que rebota: usa los 48 pines de E/S del Tiny-256
+set_io clk CLK
+set_io btnc BTNC
+set_io sw[3:0] SW[3:0]
+
+set_io vga_x[5:0] VGA_X[5:0]
+set_io vga_y[5:0] VGA_Y[5:0]
+set_io vga_rgb[11:0] VGA_RGB[11:0]
+set_io vga_we VGA_WE
+# VGA_CLEAR queda libre: cada cuadro repinta la pantalla entera
+
+# Dos dígitos por coordenada; los bits sin usar del visualizador valen 0
+set_io seg_x[5:0] SEG_VAL[13:8]
+set_io seg_y[5:0] SEG_VAL[5:0]
+set_io led[4:0] LED[4:0]
