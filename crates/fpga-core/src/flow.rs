@@ -138,12 +138,17 @@ pub fn compile(req: CompileRequest<'_>) -> Result<Compiled, FlowError> {
     let auto;
     let pcf_text = if req.pcf.trim().is_empty() {
         auto = board::auto_pcf(&netlist.ports);
-        diagnostics.push(Diagnostic::info(
-            Stage::Pcf,
-            "PCF_AUTO",
-            "No hay restricciones .pcf: los pines se han asignado automáticamente por nombre de puerto",
-            Loc::default(),
-        ));
+        let info = |code, msg| Diagnostic::info(Stage::Pcf, code, msg, Loc::default());
+        let msg = "No hay restricciones .pcf: los pines se han asignado automáticamente por nombre de puerto";
+        diagnostics.push(info("PCF_AUTO", msg.to_string()));
+        for i in board::active_low_resets(&netlist.ports) {
+            let name = &netlist.ports[i].name;
+            let msg = format!(
+                "'{}' parece un reset activo a nivel bajo: sube su interruptor a 1 para que el diseño arranque",
+                board::quote(name)
+            );
+            diagnostics.push(info("RESET_LOW", msg));
+        }
         auto.as_str()
     } else {
         req.pcf

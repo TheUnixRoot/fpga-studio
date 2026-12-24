@@ -10,11 +10,24 @@ use crate::error::Loc;
 use crate::netlist::PortDir;
 use std::rc::Rc;
 
-pub fn parse<'s>(toks: Vec<Token<'s>>, diags: &mut Diags) -> Vec<Module<'s>> {
+/// `top` es el módulo superior pedido, si lo hay.
+pub fn parse<'s>(toks: Vec<Token<'s>>, top: Option<&str>, diags: &mut Diags) -> Vec<Module<'s>> {
     let mut p = Parser { toks, pos: 0, depth: 0, failed: false, diags };
     let mut modules = Vec::new();
+    let mut testbench: Option<Ident<'s>> = None;
     while p.peek() != Tok::Eof && !p.diags.fatal {
-        if p.eat("module") || p.eat("macromodule") {
+        if let Some((name, end)) = p.testbench() {
+            p.pos = end;
+            let mut msg = format!("'{}' es un banco de pruebas (sin puertos y con código de simulación): ", name.name);
+            if top == Some(name.name) {
+                msg.push_str("no se puede sintetizar. Elige como superior el módulo que prueba");
+                let _ = p.diags.error::<()>("TESTBENCH", msg, name.loc);
+            } else {
+                msg.push_str("se ignora, aquí los estímulos se dan con los mandos de la placa");
+                p.diags.info("TESTBENCH", msg, name.loc);
+            }
+            testbench = Some(name);
+        } else if p.eat("module") || p.eat("macromodule") {
             if let Ok(m) = p.module() {
                 modules.push(m);
             }
@@ -26,7 +39,11 @@ pub fn parse<'s>(toks: Vec<Token<'s>>, diags: &mut Diags) -> Vec<Module<'s>> {
         }
     }
     if modules.is_empty() && p.diags.errors == 0 {
-        let _ = p.diags.error::<()>("SYNTAX", "el fuente no contiene ningún módulo", Loc::new(1, 1));
+        let (msg, loc) = match testbench {
+            Some(t) => ("el fuente solo contiene un banco de pruebas: falta el módulo que se quiere probar", t.loc),
+            None => ("el fuente no contiene ningún módulo", Loc::new(1, 1)),
+        };
+        let _ = p.diags.error::<()>("SYNTAX", msg, loc);
     }
     modules
 }
@@ -74,7 +91,7 @@ const IGNORED_TASKS: &[&str] = &[
 
 /// Palabras de SystemVerilog que en Verilog-2001 serían identificadores corrientes.
 const SYSTEMVERILOG: &[(&str, &str)] = &[
-    ("logic", "usa 'wire' o 'reg'"),
+    ("logic", "usa 'reg' si se asigna en un 'always' o 'wire' si no"),
     ("bit", "usa 'reg'"),
     ("byte", "usa 'reg signed [7:0]'"),
     ("int", "usa 'integer'"),
@@ -87,7 +104,31 @@ const SYSTEMVERILOG: &[(&str, &str)] = &[
     ("import", "los paquetes no existen en Verilog-2001"),
     ("package", "los paquetes no existen en Verilog-2001"),
     ("interface", "usa puertos normales"),
+    ("unique", "escribe solo 'case' o 'if'"),
+    ("priority", "escribe solo 'case' o 'if'"),
+    ("return", "asigna el resultado al nombre de la función"),
+    ("break", "usa una condición en el 'for'"),
+    ("continue", "usa un 'if' dentro del 'for'"),
 ];
+
+/// Palabras de otros lenguajes que se escriben por costumbre.
+const FOREIGN: &[(&str, &str)] = &[
+    ("elif", "else if"),
+    ("elsif", "else if"),
+    ("elseif", "else if"),
+    ("switch", "case"),
+    ("then", "begin"),
+    ("endif", "end"),
+    ("endalways", "end"),
+];
+
+/// Explicación si `name` es una palabra clave de SystemVerilog o de otro lenguaje.
+fn foreign_word(name: &str) -> Option<String> {
+    let find = |list: &[(&str, &'static str)]| list.iter().find(|(k, _)| *k == name).map(|(_, hint)| *hint);
+    find(SYSTEMVERILOG)
+        .map(|hint| format!("'{name}' es de SystemVerilog, no de Verilog-2001: {hint}"))
+        .or_else(|| find(FOREIGN).map(|right| format!("'{name}' no existe en Verilog: escribe '{right}'")))
+}
 
 fn binary_op(op: &str) -> Option<(u8, BinOp)> {
     use BinOp::*;
@@ -174,7 +215,7 @@ impl<'s> Parser<'s, '_> {
     }
     fn unexpected<T>(&mut self, wanted: &str) -> R<T> {
         let found = match self.peek() {
-            Tok::Ident(s) | Tok::Kw(s) | Tok::Sys(s) | Tok::Dec(s) => format!("'{s}'"),
+            Tok::Ident(s) | Tok::Kw(s) | Tok::Sys(s) | Tok::Dec(s) | Tok::Real(s) => format!("'{s}'"),
             Tok::Op(s) => format!("'{s}'"),
             Tok::Based { .. } => "una constante".into(),
             Tok::Str(_) => "una cadena".into(),
@@ -184,6 +225,15 @@ impl<'s> Parser<'s, '_> {
         let prev = self.pos.checked_sub(1).and_then(|p| self.toks.get(p)).map_or(0, |t| t.loc.line);
         if wanted == "';'" && prev > 0 && prev < self.loc().line {
             msg.push_str(&format!(" (¿falta un ';' al final de la línea {prev}?)"));
+        } else if let Tok::Kw(k @ ("and" | "or" | "not" | "xor" | "nand" | "nor" | "xnor")) = self.peek() {
+            msg.push_str(match k {
+                "and" | "nand" => " (en una expresión, el Y lógico es '&&' y el de bits '&')",
+                "or" | "nor" => " (en una expresión, el O lógico es '||' y el de bits '|')",
+                "not" => " (en una expresión, la negación lógica es '!' y la de bits '~')",
+                _ => " (en una expresión, el O exclusivo es '^')",
+            });
+        } else if self.is("=") && wanted == "')'" {
+            msg.push_str(" (para comparar se usa '==')");
         }
         self.diags.error("SYNTAX", msg, self.loc())
     }
@@ -217,13 +267,44 @@ impl<'s> Parser<'s, '_> {
 
     // ---------------------------------------------------------------- módulos
 
+    /// Si aquí empieza un banco de pruebas: su nombre y la posición que sigue a su `endmodule`.
+    ///
+    /// Un módulo sin puertos no puede hacer nada en la placa; si además tiene retardos o tareas de
+    /// simulación, está ahí para `iverilog` o similar y usa construcciones que no son sintetizables.
+    fn testbench(&self) -> Option<(Ident<'s>, usize)> {
+        let (true, Tok::Ident(name)) = (self.is("module"), self.peek_at(1)) else { return None };
+        let id = Ident { name, loc: self.toks.get(self.pos + 1)?.loc };
+        let mut at = self.pos + 2;
+        if (self.toks.get(at)?.tok, self.toks.get(at + 1)?.tok) == (Tok::Op("("), Tok::Op(")")) {
+            at += 2;
+        }
+        if self.toks.get(at)?.tok != Tok::Op(";") {
+            return None;
+        }
+        let body = &self.toks[at..];
+        let len = body.iter().position(|t| matches!(t.tok, Tok::Kw("endmodule" | "module") | Tok::Eof))?;
+        // `#` también introduce parámetros: `m #(4) u (...)`, siempre tras un nombre.
+        let is_testbench = body[..len].windows(2).any(|w| match (w[0].tok, w[1].tok) {
+            (_, Tok::Kw("forever" | "wait")) => true,
+            (_, Tok::Sys(name)) => !matches!(name, "$signed" | "$unsigned" | "$clog2"),
+            (before, Tok::Op("#")) => !matches!(before, Tok::Ident(_)),
+            _ => false,
+        });
+        (body[len].tok == Tok::Kw("endmodule") && is_testbench).then_some((id, at + len + 1))
+    }
+
     fn module(&mut self) -> R<Module<'s>> {
         self.failed = false;
+        let start = self.token();
+        let opened = match start.tok {
+            Tok::Ident(name) => format!("'{name}' (línea {})", start.loc.line),
+            _ => format!("de la línea {}", start.loc.line),
+        };
         let mut items = Vec::new();
         let header = self.module_header(&mut items);
         if header.is_err() {
             self.failed = true;
-            self.sync();
+            self.skip_header();
         }
         loop {
             if self.diags.fatal {
@@ -233,7 +314,7 @@ impl<'s> Parser<'s, '_> {
                 break;
             }
             if self.peek() == Tok::Eof || self.is("module") {
-                return self.unexpected("'endmodule'");
+                return self.unexpected(&format!("el 'endmodule' del módulo {opened}"));
             }
             let start = self.pos;
             let depth = self.depth;
@@ -248,6 +329,15 @@ impl<'s> Parser<'s, '_> {
         }
         let (name, ports, header_params) = header?;
         Ok(Module { name, ports, header_params, items })
+    }
+
+    /// Tras un error en la cabecera, sus demás puertos no aportan nada: se salta hasta el `;` que la cierra.
+    fn skip_header(&mut self) {
+        const BODY: &[&str] = &["assign", "always", "initial", "endmodule", "module"];
+        while !matches!(self.peek(), Tok::Eof | Tok::Op(";")) && !matches!(self.peek(), Tok::Kw(k) if BODY.contains(&k))
+        {
+            self.bump();
+        }
     }
 
     /// Salta hasta algo que parezca el comienzo de otro elemento de módulo.
@@ -336,6 +426,16 @@ impl<'s> Parser<'s, '_> {
         Ok((kind, self.vec_type()?))
     }
 
+    /// `input logic d`, `int i`: un tipo de SystemVerilog delante de un nombre o de un rango.
+    fn reject_foreign_type(&mut self) -> R<()> {
+        if let (Tok::Ident(name), Tok::Ident(_) | Tok::Op("[") | Tok::Kw("signed")) = (self.peek(), self.peek_at(1)) {
+            if let Some(msg) = foreign_word(name) {
+                return self.unsupported(msg);
+            }
+        }
+        Ok(())
+    }
+
     fn vec_type(&mut self) -> R<VecType<'s>> {
         while self.eat("scalared") || self.eat("vectored") {}
         let signed = self.eat("signed");
@@ -364,6 +464,10 @@ impl<'s> Parser<'s, '_> {
             let Some((dir, (kind, (signed, range)))) = current.clone() else {
                 return self.unexpected("'input' u 'output'");
             };
+            self.reject_foreign_type()?;
+            if self.is(")") && !ports.is_empty() {
+                return self.diags.error("SYNTAX", "sobra la coma que hay detrás del último puerto", self.loc());
+            }
             let name = self.ident("un nombre de puerto")?;
             if self.is("[") {
                 return self.unsupported("los puertos no pueden ser matrices");
@@ -424,8 +528,10 @@ impl<'s> Parser<'s, '_> {
                 return Ok(());
             }
             Tok::Ident(name) => {
-                if let Some((_, hint)) = SYSTEMVERILOG.iter().find(|(k, _)| *k == name) {
-                    return self.unsupported(format!("'{name}' es de SystemVerilog, no de Verilog-2001: {hint}"));
+                // `switch u1 (...)` puede ser una instancia de un módulo que se llame así.
+                let instance = matches!((self.peek_at(1), self.peek_at(2)), (Tok::Ident(_), Tok::Op("(")));
+                if let Some(msg) = foreign_word(name).filter(|_| !instance) {
+                    return self.unsupported(msg);
                 }
                 return self.instances(out);
             }
@@ -501,7 +607,7 @@ impl<'s> Parser<'s, '_> {
                 if body.name.is_none() {
                     out.extend(body.items);
                 } else {
-                    let one = Literal { value: Bits::ones(1), signed: false, sized: true, wild: None };
+                    let one = Literal { value: Bits::ones(1), signed: false, sized: true, wild: None, tristate: false };
                     let cond = self.mk(ExprKind::Num(one), loc, 0)?;
                     out.push(Item::GenIf { cond, then_b: body, else_b: None });
                 }
@@ -528,13 +634,26 @@ impl<'s> Parser<'s, '_> {
                 self.bump();
                 Ok(())
             }
-            "task" => self.unsupported("las tareas ('task') no están soportadas"),
+            "task" => {
+                let r = self.unsupported("las tareas ('task') no están soportadas: usa una 'function' u otro módulo");
+                while !matches!(self.peek(), Tok::Kw("endtask" | "endmodule") | Tok::Eof) {
+                    self.bump();
+                }
+                r
+            }
             "real" | "realtime" | "time" => self.unsupported(format!("el tipo '{kw}' no es sintetizable")),
             "tri" | "tri0" | "tri1" | "triand" | "trior" | "trireg" | "wand" | "wor" | "supply0" | "supply1" => {
                 self.unsupported(format!("los nets de tipo '{kw}' no están soportados: usa 'wire'"))
             }
             "defparam" => self.unsupported("'defparam' no está soportado: usa #(.PARAM(valor)) al instanciar"),
-            "end" | "endcase" | "endfunction" | "endtask" | "else" => self.unexpected("un elemento de módulo"),
+            "else" => {
+                let msg =
+                    "'else' sin su 'if': falta un 'begin ... end' alrededor de las sentencias del 'if', o sobra un ';'";
+                self.diags.error("SYNTAX", msg, loc)
+            }
+            "end" | "endcase" | "endfunction" | "endtask" => {
+                self.diags.error("SYNTAX", format!("sobra este '{kw}': no cierra nada"), loc)
+            }
             _ => self.unsupported(format!("'{kw}' no está soportado aquí")),
         }
     }
@@ -551,7 +670,9 @@ impl<'s> Parser<'s, '_> {
                 return self.unsupported("las memorias de varias dimensiones no están soportadas");
             }
             if array.is_some() && (dir.is_some() || kind == VarKind::Wire) {
-                let msg = "solo se admiten matrices de 'reg' (memorias), no de 'wire' ni de puertos";
+                let msg =
+                    "solo se admiten matrices de 'reg' (memorias): usa un vector ancho, p. ej. 'wire [4*8-1:0] v', y \
+                           elige el elemento i con 'v[8*i +: 8]'";
                 return self.diags.error("UNSUPPORTED", msg, name.loc);
             }
             let init = if self.eat("=") { Some(self.expr()?) } else { None };
@@ -574,6 +695,8 @@ impl<'s> Parser<'s, '_> {
         }
         if self.is("(") {
             self.paren_expr()?;
+        } else if let Tok::Real(_) = self.peek() {
+            self.bump();
         } else {
             self.primary()?;
         }
@@ -655,6 +778,25 @@ impl<'s> Parser<'s, '_> {
             params = self.connections()?;
         }
         let params = Rc::new(params);
+        match self.peek() {
+            Tok::Op("=" | "<=" | "[") => {
+                let msg = format!(
+                    "'{0}' se asigna fuera de un bloque: escribe 'assign {0} = ...;' o mete la sentencia en un \
+                     'always' (si ya había uno, le falta 'begin ... end')",
+                    module.name
+                );
+                return self.diags.error("SYNTAX", msg, module.loc);
+            }
+            Tok::Op("(") => {
+                let msg = if self.is_after_parens(|t| matches!(t, Tok::Ident(_))) {
+                    format!("los parámetros se pasan con '#': escribe '{} #(...) nombre (...)'", module.name)
+                } else {
+                    format!("falta el nombre de la instancia: escribe '{} u1 (...)'", module.name)
+                };
+                return self.diags.error("SYNTAX", msg, self.loc());
+            }
+            _ => {}
+        }
         loop {
             let name = self.ident("el nombre de la instancia")?;
             if self.is("[") {
@@ -669,6 +811,23 @@ impl<'s> Parser<'s, '_> {
         }
     }
 
+    /// Estando en un `(`, si el token que sigue a su `)` cumple `f`.
+    fn is_after_parens(&self, f: impl Fn(Tok<'s>) -> bool) -> bool {
+        let mut open = 0usize;
+        for (i, t) in self.toks.iter().enumerate().skip(self.pos) {
+            match t.tok {
+                Tok::Op("(") => open += 1,
+                Tok::Op(")") => open -= 1,
+                Tok::Eof => return false,
+                _ => {}
+            }
+            if open == 0 {
+                return self.toks.get(i + 1).is_some_and(|t| f(t.tok));
+            }
+        }
+        false
+    }
+
     /// Lista de conexiones, con el paréntesis de cierre incluido.
     fn connections(&mut self) -> R<Vec<Connection<'s>>> {
         let mut list: Vec<Connection<'s>> = Vec::new();
@@ -677,6 +836,9 @@ impl<'s> Parser<'s, '_> {
         }
         loop {
             let loc = self.loc();
+            if self.is(")") && list.last().is_some_and(|c| c.name.is_some()) {
+                return self.diags.error("SYNTAX", "sobra la coma que hay detrás de la última conexión", loc);
+            }
             let conn = if self.eat(".") {
                 if self.is("*") {
                     return self.unsupported("la conexión '.*' es de SystemVerilog: conecta cada puerto por su nombre");
@@ -790,7 +952,10 @@ impl<'s> Parser<'s, '_> {
 
     fn for_header(&mut self) -> R<ForHeader<'s>> {
         self.expect("(")?;
-        if self.is("integer") || self.is("genvar") {
+        if self.is("integer")
+            || self.is("genvar")
+            || matches!((self.peek(), self.peek_at(1)), (Tok::Ident(_), Tok::Ident(_)))
+        {
             return self.unsupported("declara la variable del bucle fuera del 'for' (Verilog-2001)");
         }
         let var = self.ident("la variable del bucle")?;
@@ -829,9 +994,14 @@ impl<'s> Parser<'s, '_> {
                 self.bump();
                 return Ok(StmtKind::Null);
             }
+            Tok::Op("{") if self.is_c_block() => {
+                return self.unsupported("los bloques se delimitan con 'begin' y 'end', no con llaves");
+            }
             Tok::Op("{") | Tok::Ident(_) => return self.assignment(),
             Tok::Op("#") => {
-                return self.unsupported("los retardos '#' como sentencia no son sintetizables");
+                return self.unsupported(
+                    "un retardo '#' no es sintetizable: para esperar, cuenta ciclos de reloj con un registro",
+                );
             }
             Tok::Op("@") => return self.unsupported("un '@' dentro de un bloque no es sintetizable"),
             Tok::Sys(name) => return self.system_task(name, loc),
@@ -857,18 +1027,39 @@ impl<'s> Parser<'s, '_> {
                 self.unsupported(format!("el bucle '{kw}' no está soportado: usa un 'for' con límites constantes"))
             }
             "assign" => self.unsupported("el 'assign' dentro de un bloque no está soportado: quita 'assign'"),
-            "end" | "endmodule" | "endcase" | "else" => self.unexpected("una sentencia"),
+            "else" => {
+                let msg =
+                    "'else' sin su 'if': falta un 'end' antes, falta 'begin ... end' alrededor de las sentencias \
+                           del 'if', o sobra un ';'";
+                self.diags.error("SYNTAX", msg, loc)
+            }
+            "end" | "endmodule" | "endcase" => self.unexpected("una sentencia"),
             _ => self.unsupported(format!("'{kw}' no es sintetizable dentro de un bloque")),
         }
     }
 
     fn assignment(&mut self) -> R<StmtKind<'s>> {
+        if let (Tok::Ident(name), next) = (self.peek(), self.peek_at(1)) {
+            if let Some(msg) = foreign_word(name).filter(|_| !matches!(next, Tok::Op("=" | "<=" | "["))) {
+                return self.unsupported(msg);
+            }
+        }
         if let (Tok::Ident(name), Tok::Op("(" | ";")) = (self.peek(), self.peek_at(1)) {
             return self.unsupported(format!("la llamada a la tarea '{name}' no está soportada"));
         }
         let lhs = self.primary()?;
         let blocking = self.is("=");
         if !blocking && !self.is("<=") {
+            if let (Tok::Op(op @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>")), Tok::Op(next)) =
+                (self.peek(), self.peek_at(1))
+            {
+                if next == "=" || next == op {
+                    let msg = format!(
+                        "'{op}{next}' no existe en Verilog-2001: escribe la operación completa, p. ej. 'q <= q {op} 1;'"
+                    );
+                    return self.diags.error("SYNTAX", msg, self.loc());
+                }
+            }
             return self.unexpected("'=' o '<='");
         }
         self.bump();
@@ -903,7 +1094,24 @@ impl<'s> Parser<'s, '_> {
         Ok(StmtKind::Null)
     }
 
+    /// Estando en un `{`: contiene sentencias en vez de los elementos de una concatenación.
+    fn is_c_block(&self) -> bool {
+        let mut open = 0usize;
+        for t in &self.toks[self.pos..] {
+            match t.tok {
+                Tok::Op("{") => open += 1,
+                Tok::Op("}") if open == 1 => return false,
+                Tok::Op("}") => open -= 1,
+                Tok::Op(";" | "=" | "<=") | Tok::Kw(_) => return true,
+                Tok::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn block(&mut self) -> R<StmtKind<'s>> {
+        let line = self.loc().line;
         self.bump();
         let name = if self.eat(":") { Some(self.ident("el nombre del bloque")?) } else { None };
         let mut decls = Vec::new();
@@ -917,7 +1125,7 @@ impl<'s> Parser<'s, '_> {
         let mut stmts = Vec::new();
         while !self.eat("end") {
             if self.peek() == Tok::Eof || self.is("endmodule") {
-                return self.unexpected("'end'");
+                return self.unexpected(&format!("el 'end' del 'begin' de la línea {line}"));
             }
             stmts.push(self.statement()?);
         }
@@ -925,12 +1133,16 @@ impl<'s> Parser<'s, '_> {
     }
 
     fn case(&mut self, kw: &str) -> R<StmtKind<'s>> {
+        let line = self.loc().line;
         self.bump();
         let subject = self.paren_expr()?;
         let mut arms = Vec::new();
         let mut default = None;
         while !self.eat("endcase") {
             let loc = self.loc();
+            if matches!(self.peek(), Tok::Kw("end" | "endmodule" | "else") | Tok::Eof) {
+                return self.unexpected(&format!("el 'endcase' del '{kw}' de la línea {line}"));
+            }
             let patterns = self.case_label()?;
             let body = self.statement()?;
             if !patterns.is_empty() {
@@ -1024,10 +1236,15 @@ impl<'s> Parser<'s, '_> {
                 let lit = self.literal(None, signed, base, digits, loc)?;
                 self.mk(ExprKind::Num(lit), loc, 0)
             }
+            Tok::Real(_) => self.unsupported("los números reales no son sintetizables"),
             Tok::Str(text) => {
                 self.bump();
                 let value = self.string(text, loc)?;
-                self.mk(ExprKind::Num(Literal { value, signed: false, sized: true, wild: None }), loc, 0)
+                self.mk(
+                    ExprKind::Num(Literal { value, signed: false, sized: true, wild: None, tristate: false }),
+                    loc,
+                    0,
+                )
             }
             Tok::Ident(name) => {
                 self.bump();
@@ -1193,7 +1410,12 @@ impl<'s> Parser<'s, '_> {
                     Some(d) => d,
                     None if fill => (1 << step) - 1,
                     None => {
-                        let msg = format!("el dígito '{c}' no es válido en base '{base}");
+                        let allowed = match base {
+                            'b' => "0 y 1",
+                            'o' => "de 0 a 7",
+                            _ => "de 0 a 9 y de A a F",
+                        };
+                        let msg = format!("el dígito '{c}' no es válido en una constante '{base}: solo {allowed}");
                         return self.diags.error("SYNTAX", msg, loc);
                     }
                 };
@@ -1218,7 +1440,7 @@ impl<'s> Parser<'s, '_> {
             self.diags.warn("WIDTH_MISMATCH", msg, loc);
         }
         let wild = (!wild.is_zero()).then_some(wild);
-        Ok(Literal { value, signed, sized: size.is_some(), wild })
+        Ok(Literal { value, signed, sized: size.is_some(), wild, tristate: digits.contains(['z', 'Z']) })
     }
 
     fn decimal(&mut self, digits: &str, width: u32, loc: Loc) -> R<(Bits, bool)> {
@@ -1227,7 +1449,11 @@ impl<'s> Parser<'s, '_> {
         let (mut v, mut lost) = (Bits::zero(ext), false);
         for c in digits.chars().filter(|&c| c != '_') {
             let Some(d) = c.to_digit(10) else {
-                return self.diags.error("SYNTAX", format!("el dígito '{c}' no es válido en base 'd"), loc);
+                return self.diags.error(
+                    "SYNTAX",
+                    format!("el dígito '{c}' no es válido en una constante decimal"),
+                    loc,
+                );
             };
             v = v.mul(&ten).add(&Bits::from_u64(ext, d as u64));
             lost |= !v.slice(width, 4).is_zero();

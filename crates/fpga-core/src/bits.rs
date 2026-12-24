@@ -201,6 +201,30 @@ impl Bits {
         r.mask();
         r
     }
+    /// Cociente y resto sin signo; entre cero, `(todo unos, self)`.
+    pub fn div_rem(&self, d: &Bits) -> (Self, Self) {
+        let w = self.width;
+        if let (Some(x), Some(y @ 1..)) = (self.try_u64(), d.try_u64()) {
+            return (Bits::from_u64(w, x / y), Bits::from_u64(w, x % y));
+        }
+        // El resto parcial nunca pasa de los bits de `self` ya recorridos, así que cabe en `w`.
+        let (mut q, mut r) = (Bits::zero(w), Bits::zero(w));
+        for i in (0..w).rev() {
+            r = r.shl(1);
+            r.set_bit(0, self.bit(i));
+            if r.cmp_unsigned(d).is_ge() {
+                r = r.sub(d);
+                q.set_bit(i, true);
+            }
+        }
+        (q, r)
+    }
+    /// Cociente y resto en complemento a dos, truncando hacia cero.
+    pub fn div_rem_signed(&self, d: &Bits) -> (Self, Self) {
+        let neg_if = |v: Bits, c: bool| if c { v.neg() } else { v };
+        let (q, r) = neg_if(self.clone(), self.msb()).div_rem(&neg_if(d.clone(), d.msb()));
+        (neg_if(q, self.msb() != d.msb()), neg_if(r, self.msb()))
+    }
     pub fn shl(&self, n: u64) -> Self {
         let mut r = Bits::zero(self.width);
         if n < self.width as u64 {

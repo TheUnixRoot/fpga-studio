@@ -19,6 +19,8 @@ pub struct Literal {
     pub sized: bool,
     /// Bits escritos como `x`, `z` o `?`.
     pub wild: Option<Bits>,
+    /// Alguno de ellos es `z` (y no `x` ni `?`).
+    pub tristate: bool,
 }
 
 #[derive(Debug, Clone)]

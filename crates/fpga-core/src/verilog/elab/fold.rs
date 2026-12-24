@@ -48,6 +48,10 @@ fn eval_binary(op: BinaryOp, a: &Bits, b: &Bits) -> Bits {
         Add => a.add(b),
         Sub => a.sub(b),
         Mul => a.mul(b),
+        Div => a.div_rem(b).0,
+        Rem => a.div_rem(b).1,
+        DivS => a.div_rem_signed(b).0,
+        RemS => a.div_rem_signed(b).1,
         And => a.and(b),
         Or => a.or(b),
         Xor => a.xor(b),
@@ -183,6 +187,11 @@ fn truncate(e: Expr, width: u32) -> Expr {
     }
 }
 
+/// El valor es no negativo aunque se interprete con signo.
+pub fn is_positive(e: &Expr) -> bool {
+    range(e).is_some_and(|r| r.1 >> (e.width - 1).min(63) == 0)
+}
+
 /// Número de nodos.
 pub fn size(e: &Expr) -> usize {
     1 + match &e.kind {
@@ -221,6 +230,8 @@ pub fn range(e: &Expr) -> Option<(u64, u64)> {
                 Add => pair(a0.checked_add(b0), a1.checked_add(b1)),
                 Sub => pair(a0.checked_sub(b1), a1.checked_sub(b0)),
                 Mul => pair(a0.checked_mul(b0), a1.checked_mul(b1)),
+                Div if b0 > 0 => Some((a0 / b1, a1 / b0)),
+                Rem if b0 > 0 => Some((0, a1.min(b1 - 1))),
                 And => Some((0, a1.min(b1))),
                 Shl if b1 < 63 => pair(a0.checked_mul(1 << b0), a1.checked_mul(1 << b1)),
                 Shr if b1 < 63 => Some((a0 >> b1, a1 >> b0)),
@@ -308,38 +319,6 @@ pub fn offset(idx: Expr, signed: bool, negate: bool, c: i64, span: u32) -> (Expr
     match bounds {
         Some((0.., hi)) => (resize(e, bits_for(hi as u64).min(width), false), false),
         _ => (e, negative),
-    }
-}
-
-/// División y resto sin signo; `b != 0`.
-fn divmod(a: &Bits, b: &Bits) -> (Bits, Bits) {
-    let w = a.width();
-    if let (Some(x), Some(y @ 1..)) = (a.try_u64(), b.try_u64()) {
-        return (Bits::from_u64(w, x / y), Bits::from_u64(w, x % y));
-    }
-    let (mut q, mut r) = (Bits::zero(w), Bits::zero(w + 1));
-    let b = b.resize(w + 1, false);
-    for i in (0..w).rev() {
-        r = r.shl(1);
-        r.set_bit(0, a.bit(i));
-        if r.cmp_unsigned(&b).is_ge() {
-            r = r.sub(&b);
-            q.set_bit(i, true);
-        }
-    }
-    (q, r.resize(w, false))
-}
-
-/// Cociente o resto con truncamiento hacia cero (el resto toma el signo del dividendo).
-pub fn div_const(a: &Bits, b: &Bits, signed: bool, modulo: bool) -> Bits {
-    let abs = |v: &Bits| if signed && v.msb() { v.neg() } else { v.clone() };
-    let (q, r) = divmod(&abs(a), &abs(b));
-    let negative = signed && if modulo { a.msb() } else { a.msb() != b.msb() };
-    let v = if modulo { r } else { q };
-    if negative {
-        v.neg()
-    } else {
-        v
     }
 }
 

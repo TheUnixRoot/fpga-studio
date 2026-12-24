@@ -19,6 +19,8 @@ pub enum Tok<'s> {
     Sys(&'s str),
     /// Dígitos decimales sin base (con posibles `_`).
     Dec(&'s str),
+    /// `1.5`, `2e3`: solo es válido como retardo.
+    Real(&'s str),
     /// `'sh1F`: base en minúscula y dígitos; el tamaño, si existe, es el token `Dec` anterior.
     Based {
         signed: bool,
@@ -362,16 +364,21 @@ impl<'s> Lexer<'s, '_> {
             self.ident(cur, loc);
             self.push(Tok::Sys(cur.text.get(start..cur.pos).unwrap_or("")), loc);
         } else if c.is_ascii_digit() {
+            let start = cur.pos;
             let digits = cur.take_while(|c| c.is_ascii_digit() || c == '_');
             let next = cur.byte(0);
             let exp = matches!(next, b'e' | b'E')
                 && (cur.byte(1).is_ascii_digit() || matches!(cur.byte(1), b'+' | b'-') && cur.byte(2).is_ascii_digit());
             if next == b'.' && cur.byte(1).is_ascii_digit() || exp {
                 cur.take_while(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
-                self.error("UNSUPPORTED", "los números reales no son sintetizables", loc);
+                return self.push(Tok::Real(cur.text.get(start..cur.pos).unwrap_or("")), loc);
             } else if is_ident_start(next as char) {
-                cur.take_while(is_ident_char);
-                self.error("SYNTAX", "número mal formado: contiene letras (¿falta la base, p. ej. 8'h...?)", loc);
+                let rest = cur.take_while(is_ident_char);
+                let msg = match rest.strip_prefix(['x', 'X']).filter(|_| digits == "0") {
+                    Some(hex) => format!("en Verilog no existe '0x{hex}': escribe el ancho y la base, p. ej. 8'h{hex}"),
+                    None => "número mal formado: contiene letras (¿falta la base, p. ej. 8'h...?)".to_string(),
+                };
+                self.error("SYNTAX", msg, loc);
             }
             self.push(Tok::Dec(digits), loc);
         } else if c == '\'' {
@@ -385,7 +392,14 @@ impl<'s> Lexer<'s, '_> {
             self.push(Tok::Op(op), loc);
         } else {
             cur.bump();
-            self.error("SYNTAX", format!("carácter inesperado {c:?}"), loc);
+            let hint = match c {
+                '’' | '‘' | '´' | '“' | '”' => {
+                    " (comilla tipográfica, típica al copiar de un PDF o de Word: escribe la del teclado)"
+                }
+                '–' | '—' | '−' => " (es un guion tipográfico: escribe el signo menos del teclado)",
+                _ => "",
+            };
+            self.error("SYNTAX", format!("carácter inesperado '{}'{hint}", c.escape_debug()), loc);
         }
     }
 
@@ -462,7 +476,11 @@ impl<'s> Lexer<'s, '_> {
                     let mut inner = Cursor { text: body, pos: 0, at: loc, fixed: true };
                     self.run(&mut inner, depth + 1);
                 }
-                None if matches!(name, "include" | "line" | "pragma" | "unconnected_drive" | "nounconnected_drive") => {
+                None if name == "include" => {
+                    let msg = "`include no está soportado: copia en este mismo texto los módulos que necesites";
+                    self.error("UNSUPPORTED", msg, loc);
+                }
+                None if matches!(name, "line" | "pragma" | "unconnected_drive" | "nounconnected_drive") => {
                     self.error("UNSUPPORTED", format!("la directiva `{name} no está soportada"), loc);
                 }
                 None => self.error("UNDECLARED", format!("la macro `{name} no está definida"), loc),

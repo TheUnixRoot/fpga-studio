@@ -7,6 +7,7 @@ mod errors;
 mod expressions;
 mod hostile;
 mod sim;
+mod students;
 
 use super::compile_verilog;
 use crate::design::Design;

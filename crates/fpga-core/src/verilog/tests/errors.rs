@@ -85,8 +85,6 @@ fn unsupported_constructs() {
         ("initial #5 r = 1;", 10),
         ("always #5 r = 1;", 2),
         ("initial $readmemh(\"x\", r);", 10),
-        ("always @(posedge a) r <= a / b;", 29),
-        ("always @(posedge a) r <= b % 3;", 29),
         ("always @(posedge a) r <= 2 ** b;", 29),
         ("defparam u.x = 1;", 2),
         ("logic x;", 2),

@@ -76,7 +76,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
             }
             StmtKind::Assign { lhs, rhs, blocking } => {
                 let target = self.lvalue(scope, lhs, Write::Initial)?;
-                let value = self.assigned(scope, rhs, target.width(), s.loc, false)?;
+                let value = self.assigned(scope, rhs, target.width(), s.loc, None)?;
                 self.tick(target.width() as usize / WIDE, s.loc)?;
                 let Some(value) = fold::as_const(&value) else { return self.not_constant("el valor", rhs.loc) };
                 if *blocking {

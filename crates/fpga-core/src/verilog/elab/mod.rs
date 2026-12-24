@@ -30,6 +30,8 @@ const WIDE: usize = 32;
 const MAX_NAME_BYTES: usize = 32 << 20;
 const MAX_MEMORY_WORDS: usize = 1 << 21;
 const MAX_GENERATE_ITERATIONS: usize = 65_536;
+/// Candidatos a módulo superior que se comparan por tamaño.
+const MAX_ROOTS: usize = 64;
 
 type ScopeId = usize;
 
@@ -154,6 +156,8 @@ struct Elab<'a, 's, 'd> {
     proc: Proc,
     /// Posición de cada controlador (índice = identificador; 0 no se usa, 1 = conexión de puerto).
     driver_locs: Vec<Loc>,
+    /// Ya se ha comentado el coste de una división.
+    division_noted: bool,
     /// Los dígitos comodín son legítimos en la expresión en curso.
     wild_ok: bool,
     /// La última evaluación constante falló por leer una señal.
@@ -196,6 +200,7 @@ pub fn elaborate<'s>(modules: &[Module<'s>], top: Option<&str>, diags: &mut Diag
         mode: Mode::Run,
         proc: Proc::default(),
         driver_locs: vec![Loc::default(); 2],
+        division_noted: false,
         wild_ok: false,
         not_const: false,
         func_floor: None,
@@ -229,23 +234,42 @@ pub fn elaborate<'s>(modules: &[Module<'s>], top: Option<&str>, diags: &mut Diag
     Ok(e.design)
 }
 
-fn instantiated<'s>(items: &[Item<'s>], out: &mut BTreeSet<&'s str>) {
+/// Instancias de `items`, también las de los bloques de generate.
+fn each_instance<'a, 's>(items: &'a [Item<'s>], f: &mut dyn FnMut(&'a Instance<'s>)) {
     for i in items {
         match i {
-            Item::Instance(inst) => {
-                out.insert(inst.module.name);
-            }
-            Item::GenFor { body, .. } => instantiated(&body.items, out),
+            Item::Instance(inst) => f(inst),
+            Item::GenFor { body, .. } => each_instance(&body.items, f),
             Item::GenIf { then_b, else_b, .. } => {
-                instantiated(&then_b.items, out);
+                each_instance(&then_b.items, f);
                 if let Some(b) = else_b {
-                    instantiated(&b.items, out);
+                    each_instance(&b.items, f);
                 }
             }
-            Item::GenCase { arms, .. } => arms.iter().for_each(|a| instantiated(&a.body.items, out)),
+            Item::GenCase { arms, .. } => arms.iter().for_each(|a| each_instance(&a.body.items, f)),
             _ => {}
         }
     }
+}
+
+fn unknown_module<'a, 's: 'a>(modules: impl Iterator<Item = &'a Module<'s>>, id: Ident<'_>, diags: &mut Diags) {
+    let near = modules.map(|m| m.name.name).filter(|n| near_match(n, id.name)).min();
+    let hint = near.map_or(String::new(), |n| format!(" (¿querías decir '{n}'?)"));
+    let _ = diags.error::<()>("UNKNOWN_MODULE", format!("el módulo '{}' no está definido{hint}", id.name), id.loc);
+}
+
+/// Número de módulos distintos que cuelgan de `root`, incluido él.
+fn reachable(root: &Module<'_>, uses: &HashMap<&str, BTreeSet<&str>>) -> usize {
+    let mut seen = BTreeSet::from([root.name.name]);
+    let mut stack = vec![root.name.name];
+    while let Some(m) = stack.pop() {
+        for &sub in uses.get(m).into_iter().flatten() {
+            if seen.insert(sub) {
+                stack.push(sub);
+            }
+        }
+    }
+    seen.len()
 }
 
 fn choose_top<'a, 's>(modules: &'a [Module<'s>], top: Option<&str>, diags: &mut Diags) -> R<&'a Module<'s>> {
@@ -255,24 +279,43 @@ fn choose_top<'a, 's>(modules: &'a [Module<'s>], top: Option<&str>, diags: &mut 
             None => diags.error("UNKNOWN_MODULE", format!("no existe el módulo superior '{name}'"), Loc::default()),
         };
     }
-    let mut used = BTreeSet::new();
+    let known: BTreeSet<&str> = modules.iter().map(|m| m.name.name).collect();
+    let mut uses: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    let mut missing = Vec::new();
     for m in modules {
-        let mut inner = BTreeSet::new();
-        instantiated(&m.items, &mut inner);
+        let inner = uses.entry(m.name.name).or_default();
+        each_instance(&m.items, &mut |inst| {
+            if !known.contains(inst.module.name) {
+                missing.push(inst.module);
+            }
+            inner.insert(inst.module.name);
+        });
         inner.remove(m.name.name); // una instancia recursiva de sí mismo no impide ser el superior
-        used.append(&mut inner);
     }
+    // Un nombre mal escrito dejaría sin instanciar al módulo bueno, que pasaría a parecer el superior.
+    if !missing.is_empty() {
+        missing.into_iter().for_each(|id| unknown_module(modules.iter(), id, diags));
+        return Err(Reported);
+    }
+    let used: BTreeSet<&str> = uses.values().flatten().copied().collect();
     let roots: Vec<&Module<'s>> = modules.iter().filter(|m| !used.contains(m.name.name)).collect();
-    let Some(&last) = roots.last() else {
+    // El que más módulos reúne; a igualdad, el último.
+    let best = if roots.len() > MAX_ROOTS { roots.last() } else { roots.iter().max_by_key(|m| reachable(m, &uses)) };
+    let Some(&best) = best else {
         let loc = modules.last().map_or(Loc::default(), |m| m.name.loc);
         return diags.error("RECURSION", "todos los módulos se instancian entre sí: no hay módulo superior", loc);
     };
     if roots.len() > 1 {
-        let names: Vec<&str> = roots.iter().map(|m| m.name.name).take(20).collect();
-        let msg = format!("hay varios módulos sin instanciar ({}); se usa '{}'", names.join(", "), last.name.name);
-        diags.warn("TOP_AMBIGUOUS", msg, last.name.loc);
+        let others: Vec<&str> = roots.iter().map(|m| m.name.name).filter(|n| *n != best.name.name).take(20).collect();
+        let msg = format!(
+            "se usa '{}' como módulo superior; nadie instancia tampoco a: {}. Si no es el correcto, conéctalos o borra \
+             los que sobren",
+            best.name.name,
+            others.join(", ")
+        );
+        diags.warn("TOP_AMBIGUOUS", msg, best.name.loc);
     }
-    Ok(last)
+    Ok(best)
 }
 
 type PortList<'s> = Vec<(&'s str, SigId, PortDir)>;
@@ -349,8 +392,13 @@ impl<'a, 's> Elab<'a, 's, '_> {
                 Ok(hit)
             }
             None => {
-                let hint = self.similar(scope, id.name).map(|s| format!(" (¿querías decir '{s}'?)"));
-                let msg = format!("'{}' no está declarado{}", id.name, hint.unwrap_or_default());
+                let hint = match self.similar(scope, id.name) {
+                    Some(s) => format!(" (¿querías decir '{s}'?)"),
+                    None => ": decláralo antes con 'wire' o 'reg' y su rango de bits".to_string(),
+                };
+                let msg = format!("'{}' no está declarado{hint}", id.name);
+                // Un nombre que falta se notifica una sola vez.
+                self.scopes[scope].names.insert(id.name, Entity::Broken);
                 self.error("UNDECLARED", msg, id.loc)
             }
         }
@@ -360,7 +408,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
         let mut cur = Some(scope);
         let mut best = None;
         while let Some(s) = cur {
-            let near = self.scopes[s].names.keys().copied().filter(|k| near_match(k, name)).min();
+            let names = self.scopes[s].names.iter().filter(|(_, e)| !matches!(e, Entity::Broken));
+            let near = names.map(|(k, _)| *k).filter(|k| near_match(k, name)).min();
             best = best.or(near);
             cur = self.scopes[s].parent;
         }
@@ -639,7 +688,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
             let driver = self.new_driver(d.name.loc);
             self.mark_driver(sig, 0, width, driver, d.name.loc);
             self.proc = Proc { driver, ..Proc::default() };
-            self.continuous(scope, LValue::Sig { sig, lsb: 0, width }, init, d.name.loc, false)?;
+            self.continuous(scope, LValue::Sig { sig, lsb: 0, width }, init, d.name.loc, None)?;
         } else {
             let (value, signed) = self.eval_const(scope, init, width)?;
             self.warn_const_width(&value, width, d.name.loc);
@@ -655,7 +704,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
                 self.tick(1, *loc)?;
                 self.proc = Proc { driver: self.new_driver(*loc), ..Proc::default() };
                 let target = self.lvalue(scope, lhs, stmt::Write::Continuous)?;
-                self.continuous(scope, target, rhs, *loc, false)
+                self.continuous(scope, target, rhs, *loc, None)
             }
             Item::Always { sens, body, loc } => self.always(scope, sens, body, *loc),
             Item::Initial(body) => self.initial(scope, body),
@@ -782,8 +831,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
     fn instance(&mut self, scope: ScopeId, inst: &'a Instance<'s>) -> R<()> {
         self.tick(1, inst.name.loc)?;
         let Some(&module) = self.modules.get(inst.module.name) else {
-            let msg = format!("el módulo '{}' no está definido", inst.module.name);
-            return self.error("UNKNOWN_MODULE", msg, inst.module.loc);
+            unknown_module(self.modules.values().copied(), inst.module, self.diags);
+            return Err(Reported);
         };
         self.define(scope, inst.name, Entity::Other)?;
         if self.hierarchy >= limits::MAX_HIERARCHY_DEPTH {
@@ -822,7 +871,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
             };
             let Some(&name) = name else {
                 let which = c.name.map_or_else(|| format!("número {}", pos + 1), |id| format!("'{}'", id.name));
-                let msg = format!("el módulo '{}' no tiene el parámetro {which}", module.name.name);
+                let list = if names.is_empty() { "ninguno".to_string() } else { names.join(", ") };
+                let msg = format!("el módulo '{}' no tiene el parámetro {which} (tiene: {list})", module.name.name);
                 return self.error("UNKNOWN_PORT", msg, c.loc);
             };
             self.tick(DECLARE_COST, c.loc)?;
@@ -842,6 +892,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
         let index: BTreeMap<&str, usize> = ports.iter().enumerate().map(|(i, p)| (p.0, i)).collect();
         let mut conns: Vec<Option<&Connection<'s>>> = vec![None; ports.len()];
         let module = inst.module.name;
+        let mut unknown = false;
         for (pos, c) in inst.ports.iter().enumerate() {
             let slot = match c.name {
                 Some(id) => index.get(id.name).copied(),
@@ -853,8 +904,16 @@ impl<'a, 's> Elab<'a, 's, '_> {
                     let _ = self.error::<()>("REDECLARED", "puerto conectado dos veces", c.loc);
                 }
                 None => {
+                    unknown = true;
+                    let names: Vec<&str> = ports.iter().map(|p| p.0).take(20).collect();
                     let msg = match c.name {
-                        Some(id) => format!("el módulo '{module}' no tiene ningún puerto '{}'", id.name),
+                        Some(id) => {
+                            format!(
+                                "el módulo '{module}' no tiene ningún puerto '{}' (tiene: {})",
+                                id.name,
+                                names.join(", ")
+                            )
+                        }
                         None => format!("sobran conexiones: '{module}' solo tiene {} puertos", ports.len()),
                     };
                     let _ = self.error::<()>("UNKNOWN_PORT", msg, c.loc);
@@ -866,8 +925,8 @@ impl<'a, 's> Elab<'a, 's, '_> {
         }
         for (&(name, sig, dir), conn) in ports.iter().zip(conns) {
             let Some((c, value)) = conn.and_then(|c| c.value.as_ref().map(|v| (c, v))) else {
-                // `.p()` en una salida es una omisión explícita.
-                if conn.is_none() || dir == PortDir::Input {
+                // `.p()` en una salida es una omisión explícita, y un puerto mal escrito ya es un error.
+                if !unknown && (conn.is_none() || dir == PortDir::Input) {
                     let (kind, effect) = match dir {
                         PortDir::Input => ("la entrada", " y vale 0"),
                         PortDir::Output => ("la salida", ""),
@@ -889,12 +948,14 @@ impl<'a, 's> Elab<'a, 's, '_> {
         let width = self.design.signals[sig].width;
         self.proc = Proc { driver: self.new_driver(loc), ..Proc::default() };
         if dir == PortDir::Input {
-            return self.continuous(scope, LValue::Sig { sig, lsb: 0, width }, value, loc, true);
+            return self.continuous(scope, LValue::Sig { sig, lsb: 0, width }, value, loc, Some(sig));
         }
         let lhs = self.lvalue(scope, value, stmt::Write::Continuous)?;
         let target = lhs.width();
         if target != width {
-            let msg = format!("la salida tiene {width} bits y se conecta a {target}");
+            let name = &self.design.signals[sig].name;
+            let effect = if target < width { "se pierden los bits altos" } else { "se rellena con ceros" };
+            let msg = format!("la salida '{name}' tiene {width} bits y se conecta a {target}: {effect}");
             self.diags.warn("WIDTH_MISMATCH", msg, loc);
         }
         let rhs = fold::resize(design::Expr::signal(sig, width), target, self.vars[sig].signed);
@@ -902,7 +963,7 @@ impl<'a, 's> Elab<'a, 's, '_> {
     }
 
     /// Asignación continua; si la expresión expande funciones añade antes el proceso que las calcula.
-    fn continuous(&mut self, scope: ScopeId, lhs: LValue, rhs: &Expr<'s>, loc: Loc, port: bool) -> R<()> {
+    fn continuous(&mut self, scope: ScopeId, lhs: LValue, rhs: &Expr<'s>, loc: Loc, port: Option<SigId>) -> R<()> {
         let rhs = self.assigned(scope, rhs, lhs.width(), loc, port)?;
         let pre = std::mem::take(&mut self.proc.pre);
         if !pre.is_empty() {
@@ -969,6 +1030,9 @@ impl<'a, 's> Elab<'a, 's, '_> {
                 let msg = "la variable de un bucle 'for' desenrollado no se puede leer fuera de él: usa otra variable";
                 let _ = self.error::<()>("UNSUPPORTED", msg, loc);
             }
+        }
+        if self.diags.errors > 0 {
+            return; // la sentencia que la lee puede ser justo la que tiene el error
         }
         // Una declaración está usada si lo está en alguna instancia o iteración.
         let mut unused: BTreeMap<(u32, u32), (&str, bool)> = BTreeMap::new();

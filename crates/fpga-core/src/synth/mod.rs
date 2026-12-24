@@ -8,6 +8,7 @@
 
 mod exec;
 mod gates;
+mod memregs;
 mod select;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,8 @@ use crate::netlist::{CombCell, Netlist, PortDir};
 use crate::techmap::{self, Goal};
 use exec::{Env, Slot};
 use gates::{Gates, Stop};
+pub use memregs::MAX_REGISTER_MEMORY_BITS;
+use memregs::{Bank, Reason, Unmappable};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -92,17 +95,92 @@ pub fn lower(design: &Design) -> Result<(LogicDesign, Vec<Diagnostic>), Vec<Diag
 }
 
 /// Baja el diseño a puertas y lo optimiza, sin mapearlo.
+///
+/// Las memorias pequeñas con accesos imposibles para una BRAM se convierten en registros (ver `memregs`).
 pub fn elaborate(design: &Design) -> Result<Lowered, Vec<Diagnostic>> {
-    let mut lw = Lowerer::new(design);
-    lw.claim_drivers();
-    lw.fail_on_errors()?;
-    lw.create_sources();
-    if let Err(stop) = lw.lower_all() {
-        let d = lw.stop_diagnostic(stop);
-        lw.diags.push(d);
+    let mut lw = Lowerer::new(design, &[]);
+    lw.run()?;
+    if lw.unmappable.is_empty() {
+        return lw.finish();
     }
-    lw.fail_on_errors()?;
-    lw.finish()
+    let mut converted = Unmappable::new();
+    let mut notes = Vec::new();
+    // Al convertir una memoria cambian las direcciones que dependen de ella y podría dejar de demostrarse
+    // que las escrituras de otra son excluyentes: se repite hasta que no aparezca ninguna más.
+    let mut pending = std::mem::take(&mut lw.unmappable);
+    for _ in 0..memregs::MAX_PASSES {
+        notes.extend(register_memories(design, &pending, &converted)?);
+        converted.append(&mut pending);
+        let (rewritten, banks) = memregs::to_registers(design, |m| converted.contains_key(&m));
+        let mut lw = Lowerer::new(&rewritten, &banks);
+        lw.run()?;
+        if lw.unmappable.is_empty() {
+            lw.diags = notes;
+            return lw.finish();
+        }
+        // Los índices se refieren a las memorias que quedan en `rewritten`.
+        let left: Vec<MemId> = (0..design.memories.len()).filter(|m| !converted.contains_key(m)).collect();
+        pending = std::mem::take(&mut lw.unmappable).into_iter().map(|(m, why)| (left[m], why)).collect();
+    }
+    let msg = "las direcciones de escritura de las memorias dependen unas de otras de forma demasiado enrevesada";
+    let loc = pending.values().next().map_or(Loc::default(), |w| w.1);
+    Err(vec![Diagnostic::error(Stage::Synth, "MULTI_WRITE", msg, loc)])
+}
+
+/// Aviso informativo de cada memoria que pasa a registros, o errores si alguna es demasiado grande.
+fn register_memories(
+    d: &Design,
+    pending: &Unmappable,
+    converted: &Unmappable,
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let bits = |m: &MemId| d.memories[*m].width.next_power_of_two() * d.memories[*m].depth;
+    let mut total: u32 = converted.keys().map(bits).sum();
+    let (mut notes, mut errors) = (Vec::new(), Vec::new());
+    // Las copias de un mismo módulo comparten el aviso.
+    let mut groups: BTreeMap<(u32, u32, Reason), Vec<MemId>> = BTreeMap::new();
+    for (&id, &(reason, loc)) in pending {
+        groups.entry((loc.line, loc.col, reason)).or_default().push(id);
+    }
+    for ((line, col, reason), ids) in groups {
+        let loc = Loc::new(line, col);
+        let m = ids.iter().map(|&i| &d.memories[i]).max_by_key(|m| m.width * m.depth).expect("grupo vacío");
+        let size = m.width * m.depth;
+        let name = match ids.len() {
+            1 => format!("'{}'", m.name),
+            n => format!("'{}' (y otras {} de la misma línea)", m.name, n - 1),
+        };
+        let (code, why) = match reason {
+            Reason::ManyWrites => (
+                "MULTI_WRITE",
+                "se escribe en más de una dirección en el mismo ciclo (como al borrarla entera en el reset) y un \
+                 bloque BRAM solo tiene un puerto de escritura",
+            ),
+            Reason::AsyncReset => (
+                "MEM_RESET",
+                "se escribe en el reset asíncrono y el contenido de un bloque BRAM no se puede borrar así",
+            ),
+        };
+        total = ids.iter().map(bits).fold(total, u32::saturating_add);
+        if size <= MAX_REGISTER_MEMORY_BITS && total <= memregs::MAX_TOTAL_BITS {
+            let msg = format!(
+                "la memoria {name} no usa BRAM sino {size} biestables y sus multiplexores: {why}. Si quieres que \
+                 ocupe BRAM, escribe una sola palabra por ciclo, fuera del reset, y dale contenido inicial con `initial`"
+            );
+            notes.push(Diagnostic::info(Stage::Synth, "MEM_AS_REGS", msg, loc));
+        } else {
+            let msg = format!(
+                "la memoria {name} {why}. Con {size} bits tampoco se puede hacer con biestables (máximo \
+                 {MAX_REGISTER_MEMORY_BITS}): usa un único `mem[dir] <= dato;` por flanco, multiplexando dirección y \
+                 dato, y dale contenido inicial con un bloque `initial` en vez de borrarla en el reset"
+            );
+            errors.push(Diagnostic::error(Stage::Synth, code, msg, loc));
+        }
+    }
+    if errors.is_empty() {
+        Ok(notes)
+    } else {
+        Err(errors)
+    }
 }
 
 fn lut_depth(nl: &Netlist) -> usize {
@@ -166,6 +244,9 @@ struct Lowerer<'a> {
     mem_writer: Vec<Option<(usize, Loc)>>,
     /// Memorias con un error ya notificado.
     bad_mems: BTreeSet<MemId>,
+    unmappable: Unmappable,
+    /// Señales que sustituyen a una memoria.
+    banks: BTreeMap<SigId, Bank>,
     clocks: Vec<(Edge, Loc)>,
     loc: Loc,
     depth: u32,
@@ -272,7 +353,7 @@ fn count_uses(root: &Expr, uses: &mut [u32]) {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(d: &'a Design) -> Self {
+    fn new(d: &'a Design, banks: &[Bank]) -> Self {
         let mut base = Vec::with_capacity(d.signals.len());
         let mut total = 0usize;
         for s in &d.signals {
@@ -295,12 +376,25 @@ impl<'a> Lowerer<'a> {
             writes: vec![None; d.memories.len()],
             mem_writer: vec![None; d.memories.len()],
             bad_mems: BTreeSet::new(),
+            unmappable: Unmappable::new(),
+            banks: banks.iter().map(|b| (b.sig, *b)).collect(),
             clocks: Vec::new(),
             loc: Loc::default(),
             depth: 0,
         }
     }
 
+    /// Todo salvo el resultado. Las memorias que no admiten BRAM quedan en `unmappable`.
+    fn run(&mut self) -> Result<(), Vec<Diagnostic>> {
+        self.claim_drivers();
+        self.fail_on_errors()?;
+        self.create_sources();
+        if let Err(stop) = self.lower_all() {
+            let d = self.stop_diagnostic(stop);
+            self.diags.push(d);
+        }
+        self.fail_on_errors()
+    }
     fn fail_on_errors(&mut self) -> Result<(), Vec<Diagnostic>> {
         if self.diags.iter().any(Diagnostic::is_error) {
             Err(std::mem::take(&mut self.diags))
@@ -333,6 +427,20 @@ impl<'a> Lowerer<'a> {
             self.lits[i]
         } else {
             Lit::FALSE
+        }
+    }
+    fn is_padding(&self, sig: SigId, bit: u32) -> bool {
+        self.banks.get(&sig).is_some_and(|b| b.is_padding(bit))
+    }
+    /// Nombre de un bit de registro: `q[3]`, o `regs[7][3]` si la señal es una memoria convertida.
+    fn reg_name(&self, sig: SigId, bit: u32) -> String {
+        let s = &self.d.signals[sig];
+        match self.banks.get(&sig) {
+            Some(b) => {
+                let (word, bit) = b.split(bit);
+                bit_name(&format!("{}[{word}]", s.name), bit, b.width)
+            }
+            None => bit_name(&s.name, bit, s.width),
         }
     }
     fn driver_of(&self, sig: SigId, bit: u32) -> Driver {
@@ -428,7 +536,16 @@ impl<'a> Lowerer<'a> {
             ));
         }
         match self.mem_writer[mem] {
-            Some((p, _)) if p != process => self.multi_write(mem, loc),
+            Some((p, _)) if p != process => {
+                if self.bad_mems.insert(mem) {
+                    let msg = format!(
+                        "la memoria '{}' se escribe desde dos bloques `always` distintos: reúne todas sus escrituras en \
+                         uno solo",
+                        self.d.memories[mem].name
+                    );
+                    self.diags.push(Diagnostic::error(Stage::Synth, "MULTI_WRITE", msg, loc));
+                }
+            }
             Some(_) => {}
             None => self.mem_writer[mem] = Some((process, loc)),
         }
@@ -456,9 +573,10 @@ impl<'a> Lowerer<'a> {
         let d = self.d;
         for (si, s) in d.signals.iter().enumerate() {
             // Un `reg` con valor inicial que nadie escribe es una constante.
-            let preset = s.is_reg && !s.init.is_zero();
+            let preset = self.banks.contains_key(&si) || s.is_reg && !s.init.is_zero();
             for b in 0..s.width {
                 let l = match self.driver_of(si, b) {
+                    _ if self.is_padding(si, b) => Lit::FALSE,
                     Driver::Input => self.g.net.input(),
                     Driver::Process(p) if matches!(d.processes[p as usize].kind, ProcessKind::Seq { .. }) => {
                         self.g.net.input()
@@ -650,15 +768,8 @@ impl<'a> Lowerer<'a> {
         if let Some(r) = async_reset {
             let rst = self.sig_lit(r.edge.sig, r.edge.bit).xor_inv(!r.edge.posedge);
             let run = self.exec_isolated(&r.body)?;
-            if run.writes_memory {
-                self.loc = p.loc;
-                self.diags.push(Diagnostic::error(
-                    Stage::Synth,
-                    "MEM_RESET",
-                    "una memoria BRAM no se puede borrar con el reset: solo escribe una palabra por flanco. Saca la \
-                     escritura del reset e inicializa la memoria con un bloque `initial`",
-                    p.loc,
-                ));
+            for mem in run.memories {
+                self.unmappable.entry(mem).or_insert((Reason::AsyncReset, p.loc));
             }
             reset = Some((rst, run.finals));
         }
@@ -669,7 +780,7 @@ impl<'a> Lowerer<'a> {
             let mut not_const = false;
             for i in 0..slot.len {
                 let bit = slot.lo + i;
-                if self.driver_of(slot.sig, bit) != Driver::Process(index as u32) {
+                if self.driver_of(slot.sig, bit) != Driver::Process(index as u32) || self.is_padding(slot.sig, bit) {
                     continue;
                 }
                 let q = self.sig_lit(slot.sig, bit);
@@ -685,7 +796,7 @@ impl<'a> Lowerer<'a> {
                         None => not_const = true,
                     }
                 }
-                let name = bit_name(&s.name, bit, s.width);
+                let name = self.reg_name(slot.sig, bit);
                 self.regs.push(LReg { name, clk, rst, rst_val, d, q, init: s.init.bit(bit) });
             }
             if not_const {
@@ -756,7 +867,17 @@ impl<'a> Lowerer<'a> {
             .iter()
             .enumerate()
             .filter(|&(i, _)| driven(i))
-            .map(|(i, s)| (s.name.clone(), bits(&self, i)))
+            .flat_map(|(i, s)| match self.banks.get(&i) {
+                Some(b) => {
+                    let all = bits(&self, i);
+                    let word = |w: &[Lit]| w[..b.width as usize].to_vec();
+                    (0u32..)
+                        .zip(all.chunks(b.lane as usize))
+                        .map(|(k, w)| (format!("{}[{k}]", s.name), word(w)))
+                        .collect()
+                }
+                None => vec![(s.name.clone(), bits(&self, i))],
+            })
             .collect();
         ld.regs = std::mem::take(&mut self.regs);
         ld.latches = std::mem::take(&mut self.latches);
@@ -796,12 +917,12 @@ impl<'a> Lowerer<'a> {
         for (sig, bits) in group_bits(d, &index, report.undriven.iter().map(|(n, _)| n.as_str())) {
             let s = &d.signals[sig];
             let what = bit_ranges(&s.name, s.width, &bits);
-            self.diags.push(Diagnostic::warning(
-                Stage::Synth,
-                "UNDRIVEN",
-                format!("'{what}' se usa pero nadie le asigna valor: se fija a 0"),
-                s.loc,
-            ));
+            let msg = if d.ports.iter().any(|p| p.signal == sig) {
+                format!("la salida '{what}' no recibe ningún valor: se fija a 0")
+            } else {
+                format!("'{what}' se usa pero nadie le asigna valor: se fija a 0")
+            };
+            self.diags.push(Diagnostic::warning(Stage::Synth, "UNDRIVEN", msg, s.loc));
         }
         for (sig, bits) in group_bits(d, &index, logic.latches.iter().map(|l| l.name.as_str())) {
             let s = &d.signals[sig];

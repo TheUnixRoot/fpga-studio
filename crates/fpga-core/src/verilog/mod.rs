@@ -64,6 +64,9 @@ impl Diags {
     fn warn(&mut self, code: &str, msg: impl Into<String>, loc: Loc) {
         self.push(Diagnostic::warning(Stage::Verilog, code, msg, loc));
     }
+    fn info(&mut self, code: &str, msg: impl Into<String>, loc: Loc) {
+        self.push(Diagnostic::info(Stage::Verilog, code, msg, loc));
+    }
     /// Descarta lo anotado desde `len` (evaluación especulativa).
     fn rollback(&mut self, len: usize) {
         self.list.truncate(len);
@@ -78,8 +81,8 @@ impl Diags {
 
 /// Compila un fuente Verilog y elabora su módulo superior.
 ///
-/// Con `top == None` se elige el módulo que nadie instancia (el último del fichero si hay varios, con
-/// un aviso `TOP_AMBIGUOUS`). `Ok` lleva los avisos; `Err` contiene al menos un error, ordenados
+/// Con `top == None` se elige el módulo que nadie instancia; si hay varios, el que reúne más módulos y, a
+/// igualdad, el último del fichero, con un aviso `TOP_AMBIGUOUS`. Los bancos de pruebas se ignoran. `Ok` lleva los avisos; `Err` contiene al menos un error, ordenados
 /// errores primero y por posición.
 pub fn compile_verilog(src: &str, top: Option<&str>) -> Result<(Design, Vec<Diagnostic>), Vec<Diagnostic>> {
     let mut diags = Diags::default();
@@ -98,7 +101,7 @@ fn compile(src: &str, top: Option<&str>, diags: &mut Diags) -> R<Design> {
     if diags.errors > 0 {
         return Err(Reported);
     }
-    let modules = parser::parse(tokens, diags);
+    let modules = parser::parse(tokens, top, diags);
     if diags.errors > 0 {
         return Err(Reported);
     }
