@@ -4,16 +4,20 @@
 #topbar { flex: none; background: var(--bg1); border-bottom: 1px solid var(--line); }
 .bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 12px; }
 .bar + .bar { min-height: 38px; border-top: 1px solid var(--line-soft); }
-.brand { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; margin-right: 6px; }
+.brand { flex: none; display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; margin-right: 6px; }
 .brand .icon { width: 18px; height: 18px; color: var(--accent); }
 .bar .sep { width: 1px; height: 20px; background: var(--line); flex: none; }
 .bar .push { margin-left: auto; }
 
-.picker { justify-content: flex-start; max-width: 270px; }
+.picker { justify-content: flex-start; min-width: 0; max-width: 300px; }
+/* Si falta sitio encoge el nombre del diseño, no el del chip. */
+.picker + .picker { flex: none; }
+.picker .note { color: var(--warn); font-size: 12px; }
+.picker .note:empty { display: none; }
 .picker .key { color: var(--tx3); }
 .picker .icon { color: var(--tx3); width: 10px; height: 10px; margin-left: 2px; }
 
-.badges { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--bg0); }
+.badges { flex: none; display: flex; gap: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--bg0); }
 .badge { display: flex; align-items: baseline; gap: 6px; padding: 3px 10px; white-space: nowrap; }
 .badge + .badge { border-left: 1px solid var(--line); }
 .badge .key { font-size: 11px; color: var(--tx3); }
@@ -56,9 +60,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 .rail span { writing-mode: vertical-rl; }
 
 /* Pestañas */
-.tabs { flex: none; display: flex; align-items: stretch; height: 34px; padding: 0 6px; background: var(--bg1); border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+/* Si no caben en una fila pasan a la siguiente: nunca quedan fuera de la vista. */
+.tabs { flex: none; display: flex; flex-wrap: wrap; padding: 0 6px; background: var(--bg1); border-bottom: 1px solid var(--line); }
 .tab {
-  position: relative; display: flex; align-items: center; gap: 6px; padding: 0 11px; white-space: nowrap;
+  position: relative; display: flex; align-items: center; gap: 6px; height: 33px; padding: 0 11px; white-space: nowrap;
   background: none; border: 0; color: var(--tx2); cursor: pointer;
 }
 .tab:hover { color: var(--tx); }
@@ -68,8 +73,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .tab .count { min-width: 16px; padding: 0 4px; border-radius: 8px; font-size: 11px; line-height: 16px; text-align: center; background: var(--bg2); }
 .tab .count.error { background: var(--red); color: #1c0000; font-weight: 600; }
 .tab .count.warning { background: var(--warn); color: #1d1400; font-weight: 600; }
-.tabs-row { flex: none; display: flex; align-items: center; padding-right: 6px; background: var(--bg1); border-bottom: 1px solid var(--line); }
-.tabs-row .tabs { flex: 1; min-width: 0; height: 33px; border-bottom: 0; }
+.tabs-row { flex: none; display: flex; align-items: flex-start; padding-right: 6px; background: var(--bg1); border-bottom: 1px solid var(--line); }
+.tabs-row .tabs { flex: 1; min-width: 0; border-bottom: 0; }
+.tabs-row > .btn { margin-top: 5px; }
 
 .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .panel:focus-visible { outline-offset: -2px; }
@@ -80,13 +86,24 @@ body.resizing { cursor: col-resize; user-select: none; }
 .strip.warning .icon { color: var(--warn); }
 .strip.error .icon { color: var(--red); }
 .strip .text { flex: 1; min-width: 0; }
+.strip .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 
 .toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--bg1); }
 .toolbar .push { margin-left: auto; }
 
+@media (min-width: 1001px) and (max-width: 1240px) {
+  .wide-only { display: none; }
+  .tab { padding: 0 8px; }
+}
+
+/* Columnas apiladas (ver también `wheelZooms` en ui.js): se desplaza la página entera. */
 @media (max-width: 1000px) {
+  html { scroll-padding-top: 48px; }
   #app { height: auto; min-height: 100%; }
-  .bar { flex-wrap: wrap; }
+  #topbar { display: contents; }
+  .bar { flex-wrap: wrap; background: var(--bg1); }
+  /* El reloj siempre a mano: hay que poder avanzarlo mirando la placa o el chip. */
+  .bar.clock { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); }
   .bar .push { margin-left: 0; }
   .badges { flex-wrap: wrap; }
   #columns { display: block; }
@@ -97,4 +114,9 @@ body.resizing { cursor: col-resize; user-select: none; }
   #left.collapsed, #right.collapsed { height: 34px; min-height: 0; }
   .collapsed > .rail { flex-direction: row; justify-content: flex-start; padding: 0 12px; }
   .rail span { writing-mode: horizontal-tb; }
+}
+@media (max-width: 720px) {
+  html { scroll-padding-top: 84px; }
+  .bar.clock { gap: 6px; }
+  .bar.clock .sep, .bar.clock .design-state { display: none; }
 }

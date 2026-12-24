@@ -3,7 +3,7 @@
 import { bitRange, pinValue, portName } from './chip-model.js';
 import { synthesize } from './design.js';
 import { setInputs } from './sim.js';
-import { isDirty, isEdited, on, state } from './store.js';
+import { currentExample, isDirty, isEdited, on, state } from './store.js';
 import { ellipsis, emptyState, h, integer, setText, toggle, uid } from './ui.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -152,7 +152,7 @@ export function boardView() {
 
   // ---------------------------------------------------------------- Centro: procesador o descripción
   const about = h('div', { class: 'part about' });
-  const core = { pc: h('dd', { class: 'mono' }), instr: h('dd', { class: 'mono' }), asm: h('p', { class: 'asm mono ellipsis' }), bram: h('dd', { class: 'mono ellipsis' }) };
+  const core = { pc: h('dd', { class: 'mono' }), instr: h('dd', { class: 'mono' }), asm: h('p', { class: 'asm mono' }), bram: h('dd', { class: 'mono ellipsis' }) };
 
   const pinTable = h('tbody');
   const heading = h('h3', { id: uid('pins') }, 'Pines asignados');
@@ -239,7 +239,7 @@ export function boardView() {
       );
       return;
     }
-    const example = !state.netlist && !isDirty() && !isEdited() && state.examples.find((e) => e.id === state.exampleId);
+    const example = !isDirty() && !isEdited() && currentExample();
     about.replaceChildren(
       h('div', { class: 'part-head' }, h('span', { class: 'silk' }, 'Diseño'), ellipsis('span', r.name, 'mono muted')),
       h('p', { class: 'muted' }, example ? example.description : 'Mueve los interruptores y pulsa los botones conectados: los LED responden al instante. Si tiene registros, avanza el reloj.'),
@@ -331,7 +331,6 @@ export function boardView() {
       setText(core.pc, hex(s.softcore.pc, 8));
       setText(core.instr, `0x${s.softcore.instr.toUpperCase()}`);
       setText(core.asm, s.softcore.asm);
-      core.asm.title = s.softcore.asm;
       const active = state.report.floorplan.brams.filter((_, i) => s.activity.brams[i] === '1').map((b) => b.memory);
       setText(core.bram, [...new Set(active)].join(', ') || 'ninguna');
     }

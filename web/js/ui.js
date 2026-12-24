@@ -57,6 +57,18 @@ export function ellipsis(tag, text, cls = '') {
   return h(tag, { class: `ellipsis ${cls}`, title: text }, text);
 }
 
+/**
+ * Cara de un botón cuyo texto cambia: todas ocupan el mismo hueco, así que el botón mide siempre lo que la
+ * mayor y no desplaza a sus vecinos. `show(i)` elige la visible.
+ */
+export function faces(...contents) {
+  const all = contents.map((c) => h('span', { class: 'face' }, c));
+  const node = h('span', { class: 'faces' }, all);
+  node.show = (i) => all.forEach((f, k) => f.classList.toggle('off', k !== i));
+  node.show(0);
+  return node;
+}
+
 export function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
@@ -73,6 +85,11 @@ export function frame(fn) {
     });
   };
 }
+
+/** En pantallas estrechas las columnas se apilan y quien se desplaza es la página (ver layout.css). */
+const stacked = matchMedia('(max-width: 1000px)');
+/** Si la rueda debe hacer zoom; con la página desplazable hace falta Ctrl, para no atrapar el puntero. */
+export const wheelZooms = (e) => !stacked.matches || e.ctrlKey || e.metaKey;
 
 export const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
