@@ -38,7 +38,7 @@ fn golden(name: &str, src: &str, cycles: u64) {
         let mut rng = Rng(0xC0FF_EE00_1234_5678 ^ cycles);
         let mut stim = |cycle: u64, port: &str, width: u32| {
             if port.starts_with("rst") {
-                Bits::from_u64(width, (cycle < 2 || rng.next().is_multiple_of(97)) as u64)
+                Bits::from_u64(width, (cycle < 2 || rng.next() % 97 == 0) as u64)
             } else {
                 rng.bits(width)
             }
