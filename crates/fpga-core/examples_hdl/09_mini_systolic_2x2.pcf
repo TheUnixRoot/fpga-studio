@@ -1,0 +1,19 @@
+# Matriz sistólica: W desde los interruptores, mandos en los cinco botones y mapa de calor en pantalla
+set_io clk CLK
+set_io rst RST
+
+set_io btnc BTNC      # siguiente matriz A
+set_io btnu BTNU      # carga la fila 0 de W
+set_io btnd BTND      # carga la fila 1 de W
+set_io btnl BTNL      # resultado anterior
+set_io btnr BTNR      # resultado siguiente
+set_io sw[15:0] SW[15:0]
+
+set_io vga_x[5:0] VGA_X[5:0]
+set_io vga_y[5:0] VGA_Y[5:0]
+set_io vga_rgb[11:0] VGA_RGB[11:0]
+set_io vga_we VGA_WE
+set_io vga_clear VGA_CLEAR
+
+set_io led[15:0] LED[15:0]
+set_io seg_val[15:0] SEG_VAL[15:0]
